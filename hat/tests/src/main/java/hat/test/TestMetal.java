@@ -39,6 +39,7 @@ import hat.types.BF16;
 import hat.types.F16;
 import hat.types.Float2;
 import hat.types.Float4;
+import hat.types.Tensor;
 import jdk.incubator.code.Reflect;
 
 import java.lang.invoke.MethodHandles;
@@ -55,6 +56,166 @@ public class TestMetal {
             throw new HATTestBackendNotSupported("Requires the Metal provider");
         }
         return accelerator;
+    }
+
+    @Reflect
+    private static void simdGroupHalf(F16Array left, F16Array right, F32Array output, int inner) {
+        int row = GIY() * 8;
+        int col = GIX() / WRS() * 8;
+        var shape = Tensor.shape(8, 8, 8);
+        Tensor accumulator = Tensor.zeros(shape, float.class);
+        for (int k = 0; k < inner; k += 8) {
+            Tensor a = Tensor.loadF16(left, row, k, inner, shape);
+            Tensor b = Tensor.loadF16(right, k, col, 24, shape, Tensor.ofRowMajor());
+            accumulator = Tensor.mma(a, b, accumulator);
+        }
+        Tensor.store(output, row, col, accumulator, 24);
+    }
+
+    @Reflect
+    private static void runSimdGroupHalf(ComputeContext cc, F16Array left, F16Array right, F32Array output,
+                                         int inner, NDRange range) {
+        cc.dispatchKernel(range, () -> simdGroupHalf(left, right, output, inner));
+    }
+
+    @HatTest
+    @Reflect
+    public static void testSimdGroupHalf() {
+        var accelerator = accelerator();
+        var left = F16Array.create(accelerator, 16 * 16);
+        var right = F16Array.create(accelerator, 16 * 24);
+        var output = F32Array.create(accelerator, 16 * 24 + 1);
+        for (int i = 0; i < left.length(); i++) {
+            left.array(i).value(F16.of((i % 7 - 3) * 0.125f).value());
+        }
+        for (int i = 0; i < right.length(); i++) {
+            right.array(i).value(F16.of((i % 11 - 5) * 0.25f).value());
+        }
+        output.array(16 * 24, 321.0f);
+        var range = NDRange.NDRange2D.of(NDRange.Global2D.of(24, 16), NDRange.Local2D.of(64, 2),
+                NDRange.Tile2D.of(8, 8), NDRange.Warp2D.of(true, false));
+        int inner = 16;
+
+        accelerator.compute(cc -> runSimdGroupHalf(cc, left, right, output, inner, range));
+
+        for (int row = 0; row < 16; row++) {
+            for (int col = 0; col < 24; col++) {
+                float expected = 0.0f;
+                for (int k = 0; k < 16; k++) {
+                    expected += F16.f16ToFloat(left.array(row * 16 + k))
+                            * F16.f16ToFloat(right.array(k * 24 + col));
+                }
+                assertEquals(expected, output.array(row * 24 + col), 0.0f);
+            }
+        }
+        assertEquals(321.0f, output.array(16 * 24), 0.0f);
+    }
+
+    @Reflect
+    private static void simdGroupBFloat(BF16Array left, BF16Array right, F32ArrayPadded output, int inner) {
+        int row = GIY() * 8;
+        int col = GIX() / WRS() * 8;
+        var shape = Tensor.shape(8, 8, 8);
+        Tensor accumulator = Tensor.create(shape, float.class);
+        Tensor.fill(accumulator, 0x1.01p-2f);
+        var columnMajor = Tensor.ofColumnMajor();
+        for (int k = 0; k < inner; k += 8) {
+            Tensor a = Tensor.loadBF16(left, row + 1, k, 20, shape, columnMajor);
+            Tensor b = Tensor.loadBF16(right, k, col + 2, 20, shape);
+            accumulator = Tensor.mma(a, b, accumulator);
+        }
+        Tensor.store(output, row + 1, col, accumulator, 20, columnMajor);
+    }
+
+    @Reflect
+    private static void runSimdGroupBFloat(ComputeContext cc, BF16Array left, BF16Array right,
+                                           F32ArrayPadded output, int inner) {
+        var range = NDRange.NDRange2D.of(NDRange.Global2D.of(16, 16), NDRange.Local2D.of(32, 1),
+                NDRange.Tile2D.of(8, 8), NDRange.Warp2D.of(true, false));
+        cc.dispatchKernel(range, () -> simdGroupBFloat(left, right, output, inner));
+    }
+
+    @HatTest
+    @Reflect
+    public static void testSimdGroupBFloat() {
+        var accelerator = accelerator();
+        int inner = 24;
+        var left = BF16Array.create(accelerator, 20 * inner);
+        var right = BF16Array.create(accelerator, inner * 20);
+        var output = F32ArrayPadded.create(accelerator, 16 * 20);
+        var shape = Tensor.shape(8, 8, 8);
+        assertTrue(Tensor.loadBF16(right, 0, 0, 20, shape).equals(new Tensor(shape, BF16.class)));
+        assertTrue(Tensor.loadBF16(left, 1, 0, 20, shape, Tensor.ofColumnMajor()).equals(new Tensor(shape, BF16.class)));
+        for (int pass = 0; pass < 2; pass++) {
+            for (int i = 0; i < left.length(); i++) {
+                left.array(i).value(BF16.of(((i + pass) % 17 - 8) * 0.25f).value());
+                right.array(i).value(BF16.of(((i + pass) % 13 - 6) * 0.5f).value());
+            }
+            for (int i = 0; i < output.length(); i++) {
+                output.array(i, 123.0f);
+            }
+
+            accelerator.compute(cc -> runSimdGroupBFloat(cc, left, right, output, inner));
+
+            for (int col = 0; col < 16; col++) {
+                for (int row = 0; row < 20; row++) {
+                    float expected = 123.0f;
+                    if (row >= 1 && row <= 16) {
+                        expected = 0x1.01p-2f;
+                        for (int k = 0; k < inner; k++) {
+                            expected += BF16.bfloat162float(left.array(k * 20 + row))
+                                    * BF16.bfloat162float(right.array(k * 20 + col + 2));
+                        }
+                    }
+                    assertEquals(expected, output.array(col * 20 + row), 0.0f);
+                }
+            }
+        }
+    }
+
+    @HatTest
+    @Reflect
+    public static void testSimdGroupRejectsIncompleteGroups() {
+        var accelerator = accelerator();
+        var left = F16Array.create(accelerator, 16 * 16);
+        var right = F16Array.create(accelerator, 16 * 24);
+        var output = F32Array.create(accelerator, 16 * 24);
+        int inner = 16;
+        var range = NDRange.NDRange2D.of(NDRange.Global2D.of(24, 16), NDRange.Local2D.of(16, 2),
+                NDRange.Tile2D.of(8, 8), NDRange.Warp2D.of(true, false));
+        try {
+            accelerator.compute(cc -> runSimdGroupHalf(cc, left, right, output, inner, range));
+            throw new AssertionError("Metal accepted a partial SIMD group for tensor arithmetic");
+        } catch (RuntimeException expected) {
+            checkFailure(expected, IllegalArgumentException.class, "complete SIMD groups");
+        }
+    }
+
+    @Reflect
+    private static void unsupportedSimdGroupShape(F32Array output) {
+        var shape = Tensor.shape(16, 16, 16);
+        Tensor accumulator = Tensor.zeros(shape, float.class);
+        Tensor.store(output, 0, 0, accumulator, 16);
+    }
+
+    @Reflect
+    private static void runUnsupportedSimdGroupShape(ComputeContext cc, F32Array output) {
+        var range = NDRange.NDRange2D.of(NDRange.Global2D.of(16, 16), NDRange.Local2D.of(32, 1),
+                NDRange.Tile2D.of(8, 8), NDRange.Warp2D.of(true, false));
+        cc.dispatchKernel(range, () -> unsupportedSimdGroupShape(output));
+    }
+
+    @HatTest
+    @Reflect
+    public static void testSimdGroupRejectsLargerFragments() {
+        var accelerator = accelerator();
+        var output = F32Array.create(accelerator, 16 * 16);
+        try {
+            accelerator.compute(cc -> runUnsupportedSimdGroupShape(cc, output));
+            throw new AssertionError("Metal accepted a tensor shape larger than its SIMD-group fragment");
+        } catch (RuntimeException expected) {
+            checkFailure(expected, UnsupportedOperationException.class, "shape(8, 8, 8)");
+        }
     }
 
     @Reflect

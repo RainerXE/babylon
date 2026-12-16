@@ -49,6 +49,9 @@ import java.util.Map;
 public final class MetalBackend extends Backend {
     private record CompiledKernel(MemorySegment kernel, ArgArray arguments) {}
 
+    private static final int SIMD_GROUP_WIDTH = 32; // Apple silicon compute SIMD groups.
+    private static final int SIMD_MATRIX_SIZE = 8;
+
     private final Map<KernelCallGraph, CompiledKernel> kernels = new HashMap<>();
     private final boolean useSharedBuffers = Boolean.parseBoolean(System.getProperty("hat.metal.zeroCopy", "true"));
     private MetalRuntime runtime;
@@ -88,7 +91,9 @@ public final class MetalBackend extends Backend {
 
     @Override
     public synchronized void dispatchKernel(KernelCallGraph graph, NDRange range, Object[] args) {
-        if (range.hasTile() || range.hasWarp()) {
+        if (graph.useTensors()) {
+            range = simdGroupRange(range);
+        } else if (range.hasTile() || range.hasWarp()) {
             throw new UnsupportedOperationException("Metal does not support tile or warp scheduling");
         }
 
@@ -105,6 +110,27 @@ public final class MetalBackend extends Backend {
         }
     }
 
+    private static NDRange simdGroupRange(NDRange range) {
+        if (!(range instanceof NDRange.NDRange2D.Impl(var global, var local, var tile, var warp))
+                || !warp.x() || warp.y() || tile.x() != SIMD_MATRIX_SIZE || tile.y() != SIMD_MATRIX_SIZE) {
+            throw new UnsupportedOperationException("Metal tensor dispatch requires 8x8 tiles and a 2D warp in X");
+        }
+
+        int x = global.x();
+        int y = global.y();
+        int localX = local.x();
+        int localY = local.y();
+        if (x <= 0 || y <= 0 || x % SIMD_MATRIX_SIZE != 0 || y % SIMD_MATRIX_SIZE != 0) {
+            throw new IllegalArgumentException("Metal tensor grid sizes must be positive multiples of 8");
+        }
+        if (localX <= 0 || localX % SIMD_GROUP_WIDTH != 0 || localY <= 0) {
+            throw new IllegalArgumentException("Metal tensor threadgroups require complete SIMD groups along X");
+        }
+
+        int threadsX = Math.multiplyExact(x / SIMD_MATRIX_SIZE, SIMD_GROUP_WIDTH);
+        return NDRange.of2D(threadsX, y / SIMD_MATRIX_SIZE, localX, localY);
+    }
+
     private CompiledKernel compile(KernelCallGraph graph, Object[] args) {
         var entryPoint = graph.callDag.entryPoint.method();
         if (entryPoint.isAnnotationPresent(Kernel.class) ||
@@ -115,8 +141,8 @@ public final class MetalBackend extends Backend {
         if (graph.accessedTypes.contains(JavaType.DOUBLE)) {
             throw new UnsupportedOperationException("Metal does not support double-precision Java kernels");
         }
-        if (graph.useTensors() || graph.isUsesAtomics()) {
-            throw new UnsupportedOperationException("Metal does not support HAT tensor or atomic operations");
+        if (graph.isUsesAtomics()) {
+            throw new UnsupportedOperationException("Metal does not support HAT atomic operations");
         }
 
         var builder = new MetalHATKernelBuilder(graph);

@@ -247,7 +247,7 @@ public interface HATPhaseUtils {
     }
 
    static boolean isReturnTensorValueOperation(OpHelper.Invoke invoke) {
-        return !invoke.returnsVoid() && invoke.refIs(Tensor.class) && invoke.nameMatchesRegex("create|zeros|shape|load|loadF16|mma");
+        return !invoke.returnsVoid() && invoke.refIs(Tensor.class) && invoke.nameMatchesRegex("create|zeros|shape|load|loadF16|loadBF16|mma");
     }
 
    static boolean isVectorSelectOperation(OpHelper.Invoke invoke) {

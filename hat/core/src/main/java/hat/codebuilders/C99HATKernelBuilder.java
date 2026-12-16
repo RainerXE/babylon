@@ -1009,7 +1009,7 @@ public abstract class C99HATKernelBuilder<T extends C99HATKernelBuilder<T>> exte
             case "fill" -> hatTensorFill(invoke);
             case "shape" -> self();
             case "store" -> hatTensorStore(invoke);
-            case "loadF16" -> hatTensorLoad(invoke);
+            case "loadF16", "loadBF16" -> hatTensorLoad(invoke);
             case "mma" -> hatTensorMMA(invoke);
             default -> throw new IllegalStateException("[CodeGen] Unknown op: " + invoke.name());
         }

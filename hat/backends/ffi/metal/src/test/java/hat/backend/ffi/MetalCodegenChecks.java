@@ -124,9 +124,6 @@ public class MetalCodegenChecks {
             expectUnsupported(() -> builder.tileDeviceKernelDeclaration(
                     new TileType(JavaType.FLOAT, List.of(4, 4))), "tiles");
             expectUnsupported(() -> builder.hatTileAlignOperation(invoke), "tiles");
-            expectUnsupported(() -> builder.hatTensorCreateOperation(invoke), "tensors");
-            expectUnsupported(() -> builder.hatTensorLoad(invoke), "tensors");
-            expectUnsupported(() -> builder.hatTensorStore(invoke), "tensors");
             expectUnsupported(() -> builder.recurse(new TileOps.TilePidOp(0) {}), "Tile operation");
             expectUnsupported(() -> builder.mapMathIntrinsic("unsupported_intrinsic"), "math operation");
 

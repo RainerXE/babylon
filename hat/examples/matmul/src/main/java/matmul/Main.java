@@ -805,7 +805,9 @@ public class Main {
         ALG_2DTILING,
         ALG_2DREGISTER_TILING,
         ALG_2DREGISTER_TILING_VECTORIZED,
-        ALG_2DREGISTER_TILING_FP16;
+        ALG_2DREGISTER_TILING_FP16,
+        ALG_2DSIMDGROUP_FP16,
+        ALG_2DSIMDGROUP_BF16;
 
         String toName() {
             return this.name().substring(4);
@@ -829,6 +831,8 @@ public class Main {
                     case "2DREGISTERTILING" -> Configuration.ALG_2DREGISTER_TILING;
                     case "2DREGISTERTILING_V" -> Configuration.ALG_2DREGISTER_TILING_VECTORIZED;
                     case "2DREGISTERTILING_FP16" -> Configuration.ALG_2DREGISTER_TILING_FP16;
+                    case "2DSIMDGROUP_FP16" -> Configuration.ALG_2DSIMDGROUP_FP16;
+                    case "2DSIMDGROUP_BF16" -> Configuration.ALG_2DSIMDGROUP_BF16;
                     default -> configuration;
                 };
             }
@@ -859,6 +863,11 @@ public class Main {
         IO.println("[INFO] Check Result:  : " + checkResult);
         IO.println("[INFO] Num Iterations : " + iterations);
         IO.println("[INFO] NDRangeConfiguration: " + configuration.toName());
+
+        if (configuration == Configuration.ALG_2DSIMDGROUP_FP16 || configuration == Configuration.ALG_2DSIMDGROUP_BF16) {
+            SimdGroupMatMul.run(options, configuration.toName(), configuration == Configuration.ALG_2DSIMDGROUP_BF16);
+            return;
+        }
 
         var lookup = MethodHandles.lookup();
         var accelerator = new Accelerator(lookup, Backend.FIRST);

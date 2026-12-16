@@ -24,6 +24,7 @@
  */
 package hat.types;
 
+import hat.buffer.BF16Array;
 import hat.buffer.F16Array;
 import hat.buffer.F32Array;
 import hat.buffer.F32ArrayPadded;
@@ -115,7 +116,7 @@ public record Tensor(Shape shape, Class<?> klass) implements IfaceValue {
      * Creates a Tensor with a specific shape and class. Currently, the only class supported is {@code F16.class}
      * and {@code float} In the future, new types may appear such as {@code FP8} and/or {@code double}. Tensors
      * created using this method are meant to be used as accumulators. To create a tensor from a view of input data,
-     * the method {@link Tensor#loadF16} must be used instead.
+     * use {@link Tensor#loadF16} or {@link Tensor#loadBF16}, as supported by the backend.
      *
      * @param shape the shape descriptor
      * @param klass the tensor type (e.g., {@code float.class}
@@ -203,6 +204,37 @@ public record Tensor(Shape shape, Class<?> klass) implements IfaceValue {
      */
     public static Tensor loadF16(F16Array matrix, int rowIndex, int columnIndex, int ldd, Shape shape, final Access tensorAccess) {
         return new Tensor(shape, F16.class);
+    }
+
+    /**
+     * Loads a BF16 tensor from a row-major matrix. The backend implements this operation.
+     *
+     * @param matrix input matrix
+     * @param rowIndex first row of the fragment
+     * @param columnIndex first column of the fragment
+     * @param ldd leading dimension of the matrix
+     * @param shape shape descriptor
+     * @return a tensor with BF16 elements
+     */
+    public static Tensor loadBF16(BF16Array matrix, int rowIndex, int columnIndex, int ldd, Shape shape) {
+        return new Tensor(shape, BF16.class);
+    }
+
+    /**
+     * Loads a BF16 tensor from a matrix with the specified memory layout.
+     * The backend implements this operation.
+     *
+     * @param matrix input matrix
+     * @param rowIndex first row of the fragment
+     * @param columnIndex first column of the fragment
+     * @param ldd leading dimension of the matrix
+     * @param shape shape descriptor
+     * @param tensorAccess memory layout of the matrix
+     * @return a tensor with BF16 elements
+     */
+    public static Tensor loadBF16(BF16Array matrix, int rowIndex, int columnIndex, int ldd, Shape shape,
+                                 Access tensorAccess) {
+        return new Tensor(shape, BF16.class);
     }
 
     /**

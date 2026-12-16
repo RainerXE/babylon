@@ -162,7 +162,7 @@ public record HATTensorsPhase() implements HATPhase {
         OpHelper.Invoke.stream(lookup, funcOp)
                 .filter(invoke -> !invoke.returnsVoid())
                 .filter(invoke -> invoke.refIs(Tensor.class))
-                .filter(invoke -> invoke.name().equals("load") || invoke.name().equals("loadF16"))
+                .filter(invoke -> invoke.nameMatchesRegex("load|loadF16|loadBF16"))
                 .forEach(invoke -> {
                     opsToProcess.add(invoke.op());
                     invoke.op().result().uses().stream()

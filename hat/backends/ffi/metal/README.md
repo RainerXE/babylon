@@ -25,6 +25,8 @@ java @.ffi-metal-example matmul.Main --size=1024 --iterations=3 --check
 java @.ffi-metal-example matmul.Main --kernel=2DLIF16 --size=128 --iterations=3 --check
 java @.ffi-metal-example matmul.Main --kernel=2DREGISTERTILING_FP16 --size=128 --iterations=3 --check
 java @.ffi-metal-example matmul.Main --kernel=2DREGISTERTILING_V --size=128 --iterations=3 --check
+java @.ffi-metal-example matmul.Main --kernel=2DSIMDGROUP_FP16 --size=1024 --iterations=3 --check
+java @.ffi-metal-example matmul.Main --kernel=2DSIMDGROUP_BF16 --size=1024 --iterations=3 --check
 java @.ffi-metal-test hat.test.TestMetal
 java @.ffi-metal-test hat.test.TestBFloat16Type
 java @.ffi-metal-test 'hat.test.TestMatMul#matrixMultiply2DRegisterTilingBFloat16'
@@ -51,8 +53,23 @@ Metal language versions use FP32 arithmetic followed by BF16 rounding. Metal
 on Apple M4 can flush subnormal arithmetic results to zero.
 The compiler also supports scalar arguments, reflected helpers, workgroup-local
 and thread-private memory, and workgroup barriers. The register-tiled matmul
-variants require dimensions divisible by 64. FP64, atomics, and the HAT tile and
-tensor APIs are outside the current support scope.
+variants require dimensions divisible by 64. FP64, atomics, and the HAT `Tile`
+API are outside the current support scope.
+
+## SIMD-group matrix multiply
+
+The SIMD-group demo variants use HAT `Tensor` fragments with `shape(8, 8, 8)`,
+FP16 or BF16 inputs, and FP32 accumulation and output. Metal lowers `loadF16`,
+`loadBF16`, `mma`, and `store` to its cooperative matrix operations. Both
+row-major and column-major addressing are supported. BF16 fragments require
+Metal Shading Language 3.1 or later.
+
+Use a 2D range with `Tile2D.of(8, 8)` and `Warp2D.of(true, false)`. The logical
+grid dimensions must be positive multiples of eight, and the local X size must
+be a multiple of 32. Each SIMD group computes one output tile. Kernel authors
+must keep fragment operations uniform across the group and keep every loaded or
+stored tile within its matrix. The demo accepts square matrices with sides
+divisible by eight and checks all output elements against a Java FP32 reference.
 
 Run the Java native-runtime and code generation checks after packaging.
 

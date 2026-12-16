@@ -29,7 +29,9 @@ import hat.codebuilders.C99HATKernelBuilder;
 import hat.codetypes.TileType;
 import hat.dialect.BinaryOpEnum;
 import hat.types.BF16;
+import hat.types.Tensor;
 import jdk.incubator.code.Op;
+import jdk.incubator.code.Value;
 import jdk.incubator.code.dialect.core.CoreOp;
 import jdk.incubator.code.dialect.java.ClassType;
 import jdk.incubator.code.dialect.java.JavaType;
@@ -96,6 +98,17 @@ final class MetalHATKernelBuilder extends C99HATKernelBuilder<MetalHATKernelBuil
                 }
 
                 """)
+                .when(useTensors(), _ -> emitText("""
+                        #include <metal_simdgroup_matrix>
+
+                        template<typename T>
+                        inline device T *hat_matrix_tile(device T *data, uint row, uint column,
+                                                         uint leading, bool columnMajor) {
+                            return data + (columnMajor ? ulong(column) * leading + row
+                                                        : ulong(row) * leading + column);
+                        }
+
+                        """))
                 .when(useS16Types(), _ -> emitText("""
                         #pragma METAL fp math_mode(safe)
                         #pragma METAL fp contract(off)
@@ -350,17 +363,106 @@ final class MetalHATKernelBuilder extends C99HATKernelBuilder<MetalHATKernelBuil
     }
 
     @Override
+    public MetalHATKernelBuilder varOp(CoreOp.VarOp varOp) {
+        // Tensor layout descriptors are compile-time metadata, including when saved to a local.
+        if (OpHelper.isAssignable(scopedCodeBuilderContext().lookup(), varOp.varValueType(), Tensor.Access.class)) {
+            return this;
+        }
+        return super.varOp(varOp);
+    }
+
+    @Override
     protected MetalHATKernelBuilder hatTensorCreateOperation(Invoke invoke) {
-        throw new UnsupportedOperationException("Metal does not support HAT tensors");
+        var variable = (CoreOp.VarOp) invoke.opFromOnlyUseOrNull();
+        var operands = invoke.op().operands();
+        String fragmentType;
+        Value shape;
+        if (operands.isEmpty()) {
+            shape = findShape(variable.result(), variable.result());
+            fragmentType = switch (findLoadVariance(variable.result(), variable)) {
+                case "loadF16" -> "simdgroup_half8x8";
+                case "loadBF16" -> "simdgroup_bfloat8x8";
+                case null, default -> throw new UnsupportedOperationException("Metal tensor inputs must be FP16 or BF16");
+            };
+        } else {
+            shape = operands.getFirst();
+            if (!(operands.get(1).declaringElement() instanceof CoreOp.ConstantOp type)
+                    || !JavaType.FLOAT.equals(type.value())) {
+                throw new UnsupportedOperationException("Metal tensor accumulators must use float.class");
+            }
+            fragmentType = "simdgroup_float8x8";
+        }
+        if (shape == null || !obtainShapeTensor(shape).equals(List.of(8, 8, 8))) {
+            throw new UnsupportedOperationException("Metal tensor fragments require shape(8, 8, 8)");
+        }
+        return id(fragmentType).sp().varName(variable);
+    }
+
+    @Override
+    protected MetalHATKernelBuilder hatTensorFill(Invoke invoke) {
+        var operands = invoke.op().operands();
+        return recurseResultOrThrow(operands.getFirst()).assign()
+                .id("make_filled_simdgroup_matrix<float, 8, 8>")
+                .paren(_ -> recurseResultOrThrow(operands.get(1)));
+    }
+
+    @Override
+    protected MetalHATKernelBuilder hatTensorMMA(Invoke invoke) {
+        return id("simdgroup_multiply_accumulate")
+                .paren(_ -> commaSpaceSeparated(invoke.op().operands(), this::recurseResultOrThrow));
+    }
+
+    private boolean tensorColumnMajor(List<Value> operands) {
+        if (operands.size() <= INDEX_ACCESS) {
+            return false;
+        }
+        var type = operands.get(INDEX_ACCESS).type();
+        var lookup = scopedCodeBuilderContext().lookup();
+        if (OpHelper.isAssignable(lookup, type, Tensor.ColumMajor.class)) {
+            return true;
+        }
+        if (OpHelper.isAssignable(lookup, type, Tensor.RowMajor.class)) {
+            return false;
+        }
+        throw new UnsupportedOperationException("Metal tensor operations require a row-major or column-major layout");
+    }
+
+    private MetalHATKernelBuilder tensorTileAddress(List<Value> operands, Value leadingDimension,
+                                                     boolean columnMajor, String elementType) {
+        return id("hat_matrix_tile").paren(_ -> {
+            id("reinterpret_cast<device " + elementType + " *>").paren(_ ->
+                    id("hat_buffer_data").paren(_ -> recurseResultOrThrow(operands.getFirst()).rarrow().id(ARRAY)));
+            comma().sp().recurseResultOrThrow(operands.get(INDEX_ROW));
+            comma().sp().recurseResultOrThrow(operands.get(INDEX_COL));
+            comma().sp().recurseResultOrThrow(leadingDimension);
+            comma().sp().id(Boolean.toString(columnMajor));
+        });
     }
 
     @Override
     protected MetalHATKernelBuilder hatTensorLoad(Invoke invoke) {
-        throw new UnsupportedOperationException("Metal does not support HAT tensors");
+        var operands = invoke.op().operands();
+        var stride = operands.get(INDEX_LDD);
+        boolean columnMajor = tensorColumnMajor(operands);
+        String elementType = invoke.name().equals("loadBF16") ? "bfloat" : "half";
+        return id("simdgroup_load").paren(_ -> {
+            varName(findTensorVarOp(invoke)).comma().sp();
+            tensorTileAddress(operands, stride, columnMajor, elementType);
+            comma().sp().recurseResultOrThrow(stride).comma().sp().id("ulong2(0)");
+            comma().sp().id(Boolean.toString(columnMajor));
+        });
     }
 
     @Override
     protected MetalHATKernelBuilder hatTensorStore(Invoke invoke) {
-        throw new UnsupportedOperationException("Metal does not support HAT tensors");
+        var operands = invoke.op().operands();
+        var stride = operands.get(4);
+        boolean columnMajor = tensorColumnMajor(operands);
+        return id("simdgroup_store").paren(_ -> {
+            recurseResultOrThrow(operands.get(3)).comma().sp();
+            tensorTileAddress(operands, stride, columnMajor, "float");
+            comma().sp().recurseResultOrThrow(stride).comma().sp().id("ulong2(0)");
+            comma().sp().id(Boolean.toString(columnMajor));
+        });
     }
 }
