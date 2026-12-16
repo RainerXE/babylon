@@ -255,7 +255,9 @@ public interface HATPhaseUtils {
     }
 
    static boolean isS16Conversion(OpHelper.Invoke invoke) {
-        return !invoke.returnsVoid() && is16BitFloat(invoke, Regex.of("(of|floatToF16|float2bfloat16)")) && invoke.opFromOnlyUseOrNull() instanceof CoreOp.VarOp;
+        return invoke instanceof OpHelper.Invoke.Static
+                && !invoke.returnsVoid()
+                && is16BitFloat(invoke, Regex.of("(of|floatToF16|float2bfloat16)"));
     }
 
    static boolean isS16ToFloatConversion(OpHelper.Invoke invoke) {

@@ -32,9 +32,7 @@ import hat.buffer.BF16Array;
 import hat.device.DeviceSchema;
 import hat.device.NonMappableIface;
 import hat.test.annotation.HatTest;
-import hat.test.exceptions.HATAssertionError;
 import hat.test.exceptions.HATAsserts;
-import hat.test.exceptions.HATExpectedPrecisionError;
 import hat.types.BF16;
 import jdk.incubator.code.Reflect;
 
@@ -367,17 +365,14 @@ public class TestBFloat16Type {
         Random r = new Random(19);
         for (int i = 0; i < size; i++) {
             arrayA.array(i).value(BF16.float2bfloat16(r.nextFloat()).value());
-            arrayA.array(i).value(BF16.float2bfloat16(r.nextFloat()).value());
+            arrayB.array(i).value(BF16.float2bfloat16(r.nextFloat()).value());
         }
 
         accelerator.compute(computeContext -> TestBFloat16Type.compute02(computeContext, arrayA, arrayB, arrayC));
 
         for (int i = 0; i < size; i++) {
-            BF16 result = arrayC.array(i);
-            BF16 a = arrayA.array(i);
-            BF16 b = arrayB.array(i);
-            float res = BF16.bfloat162float(a) + BF16.bfloat162float(b);
-            HATAsserts.assertEquals(res, BF16.bfloat162float(result), 0.001f);
+            BF16 expected = BF16.add(arrayA.array(i), arrayB.array(i));
+            HATAsserts.assertEquals(expected.value(), arrayC.array(i).value());
         }
     }
 
@@ -391,7 +386,7 @@ public class TestBFloat16Type {
         BF16Array arrayB = BF16Array.create(accelerator, size);
         BF16Array arrayC = BF16Array.create(accelerator, size);
 
-        Random random = new Random();
+        Random random = new Random(19);
         for (int i = 0; i < arrayA.length(); i++) {
             arrayA.array(i).value(BF16.float2bfloat16(random.nextFloat()).value());
             arrayB.array(i).value(BF16.float2bfloat16(random.nextFloat()).value());
@@ -400,10 +395,10 @@ public class TestBFloat16Type {
         accelerator.compute(computeContext -> TestBFloat16Type.compute03(computeContext, arrayA, arrayB, arrayC));
 
         for (int i = 0; i < arrayC.length(); i++) {
-            BF16 val = arrayC.array(i);
-            float fa = BF16.bfloat162float(arrayA.array(i));
-            float fb = BF16.bfloat162float(arrayB.array(i));
-            HATAsserts.assertEquals((fa + fb + fb), BF16.bfloat162float(val), 0.01f);
+            BF16 a = arrayA.array(i);
+            BF16 b = arrayB.array(i);
+            BF16 expected = BF16.add(a, BF16.add(b, b));
+            HATAsserts.assertEquals(expected.value(), arrayC.array(i).value());
         }
     }
 
@@ -417,7 +412,7 @@ public class TestBFloat16Type {
         BF16Array arrayB = BF16Array.create(accelerator, size);
         BF16Array arrayC = BF16Array.create(accelerator, size);
 
-        Random random = new Random();
+        Random random = new Random(19);
         for (int i = 0; i < arrayA.length(); i++) {
             arrayA.array(i).value(BF16.float2bfloat16(random.nextFloat()).value());
             arrayB.array(i).value(BF16.float2bfloat16(random.nextFloat()).value());
@@ -439,7 +434,7 @@ public class TestBFloat16Type {
             BF16 r4 = BF16.add(r1, r2);
             BF16 r5 = BF16.add(r4, r3);
 
-            HATAsserts.assertEquals(BF16.bfloat162float(r5), BF16.bfloat162float(gotResult), 0.01f);
+            HATAsserts.assertEquals(r5.value(), gotResult.value());
         }
     }
 
@@ -460,7 +455,7 @@ public class TestBFloat16Type {
 
         for (int i = 0; i < arrayA.length(); i++) {
             BF16 val = arrayA.array(i);
-            HATAsserts.assertEquals(2.1f, BF16.bfloat162float(val), 0.01f);
+            HATAsserts.assertEquals(BF16.of(2.1f).value(), val.value());
         }
     }
 
@@ -479,12 +474,7 @@ public class TestBFloat16Type {
 
         for (int i = 0; i < arrayA.length(); i++) {
             BF16 val = arrayA.array(i);
-            try {
-                HATAsserts.assertEquals(BF16.bfloat162float(BF16.float2bfloat16(i)), BF16.bfloat162float(val), 0.01f);
-            } catch (HATAssertionError hatAssertionError) {
-                throw new HATExpectedPrecisionError(hatAssertionError.getMessage());
-            }
-
+            HATAsserts.assertEquals(BF16.of(i).value(), val.value());
         }
     }
 
@@ -496,6 +486,7 @@ public class TestBFloat16Type {
         BF16 b = BF16.of(3.5f);
         BF16 c = BF16.add(a, b);
         HATAsserts.assertEquals((2.5f + 3.5f), BF16.bfloat162float(c), 0.01f);
+        HATAsserts.assertEquals(BF16.of(6.125f).value(), BF16.add(a, 3.625f).value());
 
         BF16 d = BF16.sub(a, b);
         HATAsserts.assertEquals((2.5f - 3.5f), BF16.bfloat162float(d), 0.01f);
@@ -627,8 +618,10 @@ public class TestBFloat16Type {
         accelerator.compute(computeContext -> TestBFloat16Type.compute13(computeContext, arrayA, arrayB, arrayC));
 
         for (int i = 0; i < arrayB.length(); i++) {
-            BF16 result = arrayC.array(i);
-            HATAsserts.assertEquals(BF16.bfloat162float(arrayA.array(i)), BF16.bfloat162float(result), 0.01f);
+            BF16 a = arrayA.array(i);
+            BF16 b = arrayB.array(i);
+            BF16 expected = BF16.div(BF16.mul(BF16.sub(BF16.add(a, b), b), a), a);
+            HATAsserts.assertEquals(expected.value(), arrayC.array(i).value());
         }
     }
 
@@ -649,13 +642,8 @@ public class TestBFloat16Type {
         accelerator.compute(computeContext -> TestBFloat16Type.compute14(computeContext, arrayA, arrayB));
 
         for (int i = 0; i < arrayB.length(); i++) {
-            BF16 result = arrayB.array(i);
-            BF16 sum = BF16.add(arrayA.array(i), BF16.float2bfloat16(32.1f));
-            try {
-                HATAsserts.assertEquals(BF16.bfloat162float(sum), BF16.bfloat162float(result), 0.1f);
-            } catch (HATAssertionError hatAssertionError) {
-                throw new HATExpectedPrecisionError(hatAssertionError.getMessage());
-            }
+            BF16 expected = BF16.add(32.1f, arrayA.array(i));
+            HATAsserts.assertEquals(expected.value(), arrayB.array(i).value());
         }
     }
 

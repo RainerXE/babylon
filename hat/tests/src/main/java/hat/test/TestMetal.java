@@ -35,6 +35,7 @@ import hat.buffer.F32ArrayPadded;
 import hat.buffer.S32Array;
 import hat.test.annotation.HatTest;
 import hat.test.exceptions.HATTestBackendNotSupported;
+import hat.types.BF16;
 import hat.types.F16;
 import hat.types.Float2;
 import hat.types.Float4;
@@ -239,27 +240,133 @@ public class TestMetal {
     }
 
     @Reflect
-    private static void copyBFloat16(BF16Array input, BF16Array output) {
-        output.array(0).value(input.array(0).value());
+    private static void bfloatConversions(F32Array input, BF16Array raw, BF16Array rounded,
+                                          F32Array widened, S32Array signedBits) {
+        int i = GIX();
+        BF16 converted = BF16.float2bfloat16(input.array(i));
+        BF16 fromBits = BF16.of(raw.array(i).value());
+        rounded.array(i).value(converted.value());
+        widened.array(i, BF16.bfloat162float(fromBits));
+        signedBits.array(i, fromBits.value());
     }
 
     @Reflect
-    private static void runBFloat16(ComputeContext cc, BF16Array input, BF16Array output) {
-        cc.dispatchKernel(NDRange.of1D(1), () -> copyBFloat16(input, output));
+    private static void runBFloatConversions(ComputeContext cc, F32Array input, BF16Array raw,
+                                             BF16Array rounded, F32Array widened, S32Array signedBits) {
+        cc.dispatchKernel(NDRange.of1D(input.length()),
+                () -> bfloatConversions(input, raw, rounded, widened, signedBits));
     }
 
     @HatTest
     @Reflect
-    public static void testUnsupportedBFloat16() {
+    public static void testBFloatConversions() {
         var accelerator = accelerator();
-        var input = BF16Array.create(accelerator, 1);
-        var output = BF16Array.create(accelerator, 1);
-        try {
-            accelerator.compute(cc -> runBFloat16(cc, input, output));
-            throw new AssertionError("A BF16 kernel was accepted by Metal");
-        } catch (RuntimeException expected) {
-            checkFailure(expected, UnsupportedOperationException.class, "BF16 operations");
+        float[] samples = {0.0f, -0.0f, 0x1.01p0f, 0x1.03p0f, -0x1.01p0f, -0x1.03p0f,
+                Float.intBitsToFloat(0x0001_8000), Float.MAX_VALUE, Float.POSITIVE_INFINITY,
+                Float.NEGATIVE_INFINITY, Float.intBitsToFloat(0x7fc1_8000)};
+        short[] encodings = {0, (short) 0x8000, 0x3f80, 0x3f81, (short) 0xbf80, (short) 0xbf81,
+                1, 0x7f7f, 0x7f80, (short) 0xff80, 0x7fc1};
+        var input = F32Array.create(accelerator, samples.length);
+        var raw = BF16Array.create(accelerator, samples.length);
+        var rounded = BF16Array.create(accelerator, samples.length);
+        var widened = F32Array.create(accelerator, samples.length);
+        var signedBits = S32Array.create(accelerator, samples.length);
+        for (int i = 0; i < samples.length; i++) {
+            input.array(i, samples[i]);
+            raw.array(i).value(encodings[i]);
         }
+
+        accelerator.compute(cc -> runBFloatConversions(cc, input, raw, rounded, widened, signedBits));
+
+        for (int i = 0; i < samples.length; i++) {
+            assertEquals(BF16.of(samples[i]).value(), rounded.array(i).value());
+            assertEquals(encodings[i], signedBits.array(i));
+            assertEquals(encodings[i] << 16, Float.floatToRawIntBits(widened.array(i)));
+        }
+    }
+
+    @Reflect
+    private static void bfloatArithmetic(BF16Array input, BF16Array output, F32Array floats) {
+        BF16 a = input.array(0);
+        BF16 b = input.array(1);
+        BF16 product = BF16.mul(a, a);
+        BF16 sum = BF16.add(product, b);
+        BF16 mixedLeft = BF16.mul(-0.75f, a);
+        BF16 mixedRight = BF16.sub(a, floats.array(0));
+        BF16 mixedAdd = BF16.add(a, floats.array(0));
+        output.array(0).value(product.value());
+        output.array(1).value(sum.value());
+        output.array(2).value(mixedLeft.value());
+        output.array(3).value(mixedRight.value());
+        output.array(4).value(mixedAdd.value());
+        floats.array(1, BF16.bfloat162float(BF16.add(BF16.of(0.5f), a)));
+        output.array(5).value(BF16.div(a, b).value());
+    }
+
+    @Reflect
+    private static void runBFloatArithmetic(ComputeContext cc, BF16Array input, BF16Array output,
+                                            F32Array floats) {
+        cc.dispatchKernel(NDRange.of1D(1), () -> bfloatArithmetic(input, output, floats));
+    }
+
+    @HatTest
+    @Reflect
+    public static void testBFloatArithmetic() {
+        var accelerator = accelerator();
+        var input = BF16Array.create(accelerator, 2);
+        var output = BF16Array.create(accelerator, 6);
+        var floats = F32Array.create(accelerator, 2);
+        // The separate rounded product and add cancel, while a fused operation does not.
+        BF16 a = BF16.of(1.5f + 0x1.0p-7f);
+        BF16 b = BF16.of(-2.28125f);
+        input.array(0).value(a.value());
+        input.array(1).value(b.value());
+        floats.array(0, 0.75f);
+
+        accelerator.compute(cc -> runBFloatArithmetic(cc, input, output, floats));
+
+        BF16 product = BF16.mul(a, a);
+        assertEquals(product.value(), output.array(0).value());
+        assertEquals(BF16.add(product, b).value(), output.array(1).value());
+        assertEquals(BF16.mul(-0.75f, a).value(), output.array(2).value());
+        assertEquals(BF16.sub(a, 0.75f).value(), output.array(3).value());
+        assertEquals(BF16.add(a, 0.75f).value(), output.array(4).value());
+        assertEquals(BF16.bfloat162float(BF16.add(BF16.of(0.5f), a)), floats.array(1), 0.0f);
+        assertEquals(BF16.div(a, b).value(), output.array(5).value());
+    }
+
+    @Reflect
+    private static void bfloatMemory(BF16Array input, F32Array output) {
+        var shared = TestBFloat16Type.LocalArray.createLocal();
+        var local = TestBFloat16Type.PrivateArray.createPrivate();
+        BF16 value = input.array(LIX());
+        shared.array(LIX()).value(value.value());
+        local.array(0).value(value.value());
+        barrier();
+        output.array(LIX(), BF16.bfloat162float(shared.array(1 - LIX())));
+        output.array(2 + LIX(), BF16.bfloat162float(local.array(0)));
+    }
+
+    @Reflect
+    private static void runBFloatMemory(ComputeContext cc, BF16Array input, F32Array output) {
+        cc.dispatchKernel(NDRange.of1D(2, 2), () -> bfloatMemory(input, output));
+    }
+
+    @HatTest
+    @Reflect
+    public static void testBFloatMemory() {
+        var accelerator = accelerator();
+        var input = BF16Array.create(accelerator, 2);
+        var output = F32Array.create(accelerator, 4);
+        input.array(0).value(BF16.of(-3.25f).value());
+        input.array(1).value(BF16.of(1024.0f).value());
+
+        accelerator.compute(cc -> runBFloatMemory(cc, input, output));
+
+        assertEquals(1024.0f, output.array(0), 0.0f);
+        assertEquals(-3.25f, output.array(1), 0.0f);
+        assertEquals(-3.25f, output.array(2), 0.0f);
+        assertEquals(1024.0f, output.array(3), 0.0f);
     }
 
     @Reflect

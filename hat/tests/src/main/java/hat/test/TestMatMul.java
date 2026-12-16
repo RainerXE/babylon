@@ -1204,13 +1204,8 @@ public class TestMatMul {
 
         for (int i = 0; i < size; i++) {
             for (int j = 0; j < size; j++) {
-                try {
-                    HATAsserts.assertEquals(BF16.bfloat162float(resultSeq.array(i * size + j)),
-                            BF16.bfloat162float(matrixC.array(i * size + j)),
-                            0.01f);
-                } catch (HATAssertionError hatAssertionError) {
-                    throw new HATExpectedPrecisionError(hatAssertionError.getMessage());
-                }
+                HATAsserts.assertEquals(resultSeq.array(i * size + j).value(),
+                        matrixC.array(i * size + j).value());
             }
         }
     }

@@ -34,7 +34,6 @@ import hat.backend.Backend;
 import hat.buffer.ArgArray;
 import hat.buffer.DispatchContext;
 import hat.callgraph.KernelCallGraph;
-import hat.types.BF16;
 import jdk.incubator.code.dialect.java.JavaType;
 import optkl.ifacemapper.MappableIface;
 
@@ -115,9 +114,6 @@ public final class MetalBackend extends Backend {
         }
         if (graph.accessedTypes.contains(JavaType.DOUBLE)) {
             throw new UnsupportedOperationException("Metal does not support double-precision Java kernels");
-        }
-        if (graph.accessedFP16Classes.stream().anyMatch(BF16.class::isAssignableFrom)) {
-            throw new UnsupportedOperationException("Metal does not support HAT BF16 operations");
         }
         if (graph.useTensors() || graph.isUsesAtomics()) {
             throw new UnsupportedOperationException("Metal does not support HAT tensor or atomic operations");

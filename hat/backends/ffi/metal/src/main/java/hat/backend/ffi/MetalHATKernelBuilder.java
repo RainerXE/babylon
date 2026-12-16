@@ -28,11 +28,14 @@ import hat.callgraph.KernelCallGraph;
 import hat.codebuilders.C99HATKernelBuilder;
 import hat.codetypes.TileType;
 import hat.dialect.BinaryOpEnum;
+import hat.types.BF16;
 import jdk.incubator.code.Op;
 import jdk.incubator.code.dialect.core.CoreOp;
+import jdk.incubator.code.dialect.java.ClassType;
 import jdk.incubator.code.dialect.java.JavaType;
 import jdk.incubator.code.dialect.java.PrimitiveType;
 import optkl.FuncOpParams;
+import optkl.OpHelper;
 import optkl.OpHelper.Invoke;
 import optkl.codebuilders.ScopedCodeBuilderContext;
 
@@ -54,6 +57,7 @@ final class MetalHATKernelBuilder extends C99HATKernelBuilder<MetalHATKernelBuil
                 #define HAT_FUNC inline
                 #define HAT_GLOBAL_MEM device
                 #define HAT_LOCAL_MEM threadgroup
+                #define BFLOAT16 short
 
                 struct HatWorkItem {
                     uint3 globalId;
@@ -105,6 +109,50 @@ final class MetalHATKernelBuilder extends C99HATKernelBuilder<MetalHATKernelBuil
                         #define F16_TO_FLOAT_1(val) float((val).value)
 
                         """))
+                .when(kernelCallGraph.accessedFP16Classes.stream().anyMatch(BF16.class::isAssignableFrom),
+                        _ -> emitText("""
+                                struct BF16_t {
+                                    BFLOAT16 value;
+                                };
+
+                                inline BF16_t hat_bf16_of(float value) {
+                                    const uint bits = as_type<uint>(value);
+                                    // Round the discarded bits to nearest even, as in BF16.of(float).
+                                    const uint rounded = bits + 0x7fffu + ((bits >> 16) & 1u);
+                                    const ushort encoding = ushort((rounded >> 16) | ((bits >> 16) & 0x8000u));
+                                    return BF16_t{as_type<short>(encoding)};
+                                }
+
+                                inline BF16_t hat_bf16_of(short bits) {
+                                    return BF16_t{bits};
+                                }
+
+                                inline float hat_bf16_float(float value) {
+                                    return value;
+                                }
+
+                                inline float hat_bf16_float(BF16_t value) {
+                                    return as_type<float>(uint(ushort(value.value)) << 16);
+                                }
+
+                                template<typename T>
+                                inline float hat_bf16_float(const device T *value) {
+                                    return hat_bf16_float(BF16_t{value->value});
+                                }
+
+                                inline float hat_bf16_float(const threadgroup BF16_t *value) {
+                                    return hat_bf16_float(BF16_t{value->value});
+                                }
+
+                                inline float hat_bf16_float(const thread BF16_t *value) {
+                                    return hat_bf16_float(BF16_t{value->value});
+                                }
+
+                                #define BF16_OF(val) hat_bf16_of(val)
+                                #define BF16_TO_FLOAT_0(val) hat_bf16_float(val)
+                                #define BF16_TO_FLOAT_1(val) hat_bf16_float(val)
+
+                                """))
                 .when(useVectors(), _ -> emitText("""
                         // HAT vector views can begin at any scalar element.
                         template<typename Packed>
@@ -237,8 +285,24 @@ final class MetalHATKernelBuilder extends C99HATKernelBuilder<MetalHATKernelBuil
 
     @Override
     protected MetalHATKernelBuilder varOpForNarrowType(CoreOp.VarOp varOp) {
-        return f16Type().sp().varName(varOp).assign()
+        var type = (Class<?>) OpHelper.classTypeToTypeOrThrow(
+                scopedCodeBuilderContext().lookup(), (ClassType) varOp.varValueType());
+        return f16OrBF16(type).sp().varName(varOp).assign()
                 .recurseResultOrThrow(varOp.operands().getFirst());
+    }
+
+    @Override
+    public MetalHATKernelBuilder hatF16BinaryOp(Invoke invoke, Class<?> float16Class) {
+        if (!BF16.class.isAssignableFrom(float16Class)) {
+            return super.hatF16BinaryOp(invoke, float16Class);
+        }
+
+        var operands = invoke.op().operands();
+        return id(BF16_OF).paren(_ -> {
+            id("hat_bf16_float").paren(_ -> recurseResultOrThrow(operands.getFirst()));
+            sp().id(matchSymbol(invoke.name())).sp();
+            id("hat_bf16_float").paren(_ -> recurseResultOrThrow(operands.get(1)));
+        });
     }
 
     @Override

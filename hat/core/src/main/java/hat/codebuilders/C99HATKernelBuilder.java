@@ -912,6 +912,12 @@ public abstract class C99HATKernelBuilder<T extends C99HATKernelBuilder<T>> exte
     static Regex atomicIncRegex = Regex.of("(atomic.*)Inc");
 
     private boolean isInvokeFromSharedOrPrivate(Op.Result instance, OpHelper.Invoke invoke) {
+        if (instance.op() instanceof JavaOp.InvokeOp receiverOp) {
+            var receiver = invoke(scopedCodeBuilderContext().lookup(), receiverOp);
+            if (isS16Conversion(receiver) || isS16BinaryOp(receiver)) {
+                return true; // Narrow constructors and arithmetic return a struct by value.
+            }
+        }
         boolean isLocalOrPrivateDS = false;
         VarTable vTable = kernelCallGraph.getVarTable();
         if (instance.op() instanceof CoreOp.VarAccessOp.VarLoadOp varLoadOp

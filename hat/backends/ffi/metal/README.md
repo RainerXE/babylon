@@ -26,6 +26,8 @@ java @.ffi-metal-example matmul.Main --kernel=2DLIF16 --size=128 --iterations=3 
 java @.ffi-metal-example matmul.Main --kernel=2DREGISTERTILING_FP16 --size=128 --iterations=3 --check
 java @.ffi-metal-example matmul.Main --kernel=2DREGISTERTILING_V --size=128 --iterations=3 --check
 java @.ffi-metal-test hat.test.TestMetal
+java @.ffi-metal-test hat.test.TestBFloat16Type
+java @.ffi-metal-test 'hat.test.TestMatMul#matrixMultiply2DRegisterTilingBFloat16'
 java @.ffi-metal-test 'hat.test.TestMatMul#testMatrixMultiply2DTiling'
 ~~~
 
@@ -40,12 +42,15 @@ java @.ffi-metal-example \
 
 The example defaults to tiled FP32 matrix multiplication. Its result checks
 compare the first and last GPU iterations with the Java CPU implementation.
-The compiler supports integer and FP32 kernels, FP16 arithmetic and conversions,
-and `Float2` and `Float4` vector operations and views. It also supports scalar
-arguments, reflected helpers, workgroup-local and thread-private memory, and
-workgroup barriers. The register-tiled matmul variants require dimensions
-divisible by 64. FP64, BF16, atomics, and the HAT tile and tensor APIs are
-outside the current support scope.
+The compiler supports integer and FP32 kernels, FP16 and BF16 arithmetic and
+conversions, and `Float2` and `Float4` vector operations and views. BF16 values
+keep their raw 16-bit layout. BF16 arithmetic runs in FP32 and rounds to nearest
+even after each operation. Apple M4 can flush subnormal FP32 arithmetic results
+to zero before BF16 conversion.
+The compiler also supports scalar arguments, reflected helpers, workgroup-local
+and thread-private memory, and workgroup barriers. The register-tiled matmul
+variants require dimensions divisible by 64. FP64, atomics, and the HAT tile and
+tensor APIs are outside the current support scope.
 
 Run the Java native-runtime and code generation checks after packaging.
 

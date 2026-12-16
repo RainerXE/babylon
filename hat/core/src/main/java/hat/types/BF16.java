@@ -119,7 +119,7 @@ public interface BF16 extends S16ImplOfF16 {
     }
 
     static BF16 add(BF16 hb, float f32) {
-        return BF16.of(bfloat162float(hb) / f32);
+        return BF16.of(bfloat162float(hb) + f32);
     }
 
 }
