@@ -127,30 +127,45 @@ final class MetalHATKernelBuilder extends C99HATKernelBuilder<MetalHATKernelBuil
                                     return BF16_t{bits};
                                 }
 
+                                inline short hat_bf16_bits(BF16_t value) {
+                                    return value.value;
+                                }
+
+                                template<typename T>
+                                inline short hat_bf16_bits(const device T *value) {
+                                    return value->value;
+                                }
+
+                                inline short hat_bf16_bits(const threadgroup BF16_t *value) {
+                                    return value->value;
+                                }
+
+                                inline short hat_bf16_bits(const thread BF16_t *value) {
+                                    return value->value;
+                                }
+
                                 inline float hat_bf16_float(float value) {
                                     return value;
                                 }
 
-                                inline float hat_bf16_float(BF16_t value) {
-                                    return as_type<float>(uint(ushort(value.value)) << 16);
-                                }
-
                                 template<typename T>
-                                inline float hat_bf16_float(const device T *value) {
-                                    return hat_bf16_float(BF16_t{value->value});
-                                }
-
-                                inline float hat_bf16_float(const threadgroup BF16_t *value) {
-                                    return hat_bf16_float(BF16_t{value->value});
-                                }
-
-                                inline float hat_bf16_float(const thread BF16_t *value) {
-                                    return hat_bf16_float(BF16_t{value->value});
+                                inline float hat_bf16_float(T value) {
+                                    return as_type<float>(uint(ushort(hat_bf16_bits(value))) << 16);
                                 }
 
                                 #define BF16_OF(val) hat_bf16_of(val)
                                 #define BF16_TO_FLOAT_0(val) hat_bf16_float(val)
                                 #define BF16_TO_FLOAT_1(val) hat_bf16_float(val)
+
+                                // Each native operator rounds its result to bfloat; contraction is disabled above.
+                                #if __METAL_VERSION__ >= 310
+                                #define HAT_BF16_BINARY(lhs, op, rhs) \\
+                                    BF16_t{as_type<short>(as_type<bfloat>(hat_bf16_bits(lhs)) op \\
+                                            as_type<bfloat>(hat_bf16_bits(rhs)))}
+                                #else
+                                #define HAT_BF16_BINARY(lhs, op, rhs) \\
+                                    hat_bf16_of(hat_bf16_float(lhs) op hat_bf16_float(rhs))
+                                #endif
 
                                 """))
                 .when(useVectors(), _ -> emitText("""
@@ -298,9 +313,16 @@ final class MetalHATKernelBuilder extends C99HATKernelBuilder<MetalHATKernelBuil
         }
 
         var operands = invoke.op().operands();
+        String operator = matchSymbol(invoke.name());
+        if (!invoke.name().equals("div") && operands.stream().noneMatch(operand -> operand.type().equals(JavaType.FLOAT))) {
+            return id("HAT_BF16_BINARY").paren(_ -> {
+                recurseResultOrThrow(operands.getFirst()).comma().sp().id(operator).comma().sp();
+                recurseResultOrThrow(operands.get(1));
+            });
+        }
         return id(BF16_OF).paren(_ -> {
             id("hat_bf16_float").paren(_ -> recurseResultOrThrow(operands.getFirst()));
-            sp().id(matchSymbol(invoke.name())).sp();
+            sp().id(operator).sp();
             id("hat_bf16_float").paren(_ -> recurseResultOrThrow(operands.get(1)));
         });
     }

@@ -30,10 +30,12 @@ import hat.ComputeContext;
 import hat.Config;
 import hat.NDRange;
 import hat.backend.Backend;
+import hat.buffer.BF16Array;
 import hat.buffer.S32Array;
 import hat.callgraph.KernelCallGraph;
 import hat.codetypes.TileType;
 import hat.dialect.TileOps;
+import hat.types.BF16;
 import jdk.incubator.code.Reflect;
 import jdk.incubator.code.dialect.core.CoreOp;
 import jdk.incubator.code.dialect.java.JavaType;
@@ -55,6 +57,22 @@ public class MetalCodegenChecks {
     @Reflect
     private static void compute(ComputeContext cc, S32Array output) {
         cc.dispatchKernel(NDRange.of1D(1), () -> writeIndex(output));
+    }
+
+    @Reflect
+    private static void bfloatOperators(BF16Array input, BF16Array output, float operand) {
+        BF16 a = input.array(0);
+        BF16 b = input.array(1);
+        output.array(0).value(BF16.add(a, b).value());
+        output.array(1).value(BF16.sub(a, b).value());
+        output.array(2).value(BF16.mul(a, b).value());
+        output.array(3).value(BF16.div(a, b).value());
+        output.array(4).value(BF16.add(a, operand).value());
+    }
+
+    @Reflect
+    private static void computeBFloatOperators(ComputeContext cc, BF16Array input, BF16Array output, float operand) {
+        cc.dispatchKernel(NDRange.of1D(1), () -> bfloatOperators(input, output, operand));
     }
 
     private static final class RecordingBackend extends Backend {
@@ -122,6 +140,23 @@ public class MetalCodegenChecks {
             checkMapping(builder, "native_cosf", "cos");
             checkMapping(builder, "native_sinf", "sin");
             checkMapping(builder, "native_tanf", "tan");
+
+            var input = BF16Array.create(accelerator, 2);
+            var result = BF16Array.create(accelerator, 5);
+            float operand = 0.5f;
+            accelerator.compute((@Reflect Compute) cc -> computeBFloatOperators(cc, input, result, operand));
+            String source = new MetalHATKernelBuilder(backend.graph)
+                    .build(backend.config(), new Object[]{input, result, operand});
+            String kernel = source.substring(source.indexOf("HAT_KERNEL void bfloatOperators("));
+            for (String operator : List.of("+", "-", "*")) {
+                if (!kernel.contains("HAT_BF16_BINARY(a, " + operator + ", b)")) {
+                    throw new AssertionError("Expected native BF16 lowering for " + operator);
+                }
+            }
+            if (!kernel.contains("BF16_OF(hat_bf16_float(a) / hat_bf16_float(b))")
+                    || !kernel.contains("BF16_OF(hat_bf16_float(a) + hat_bf16_float(operand))")) {
+                throw new AssertionError("Expected FP32 lowering for division and mixed BF16/FP32 operators");
+            }
         }
         IO.println("Metal code generation capability checks passed");
     }

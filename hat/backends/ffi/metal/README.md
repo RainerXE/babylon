@@ -44,9 +44,11 @@ The example defaults to tiled FP32 matrix multiplication. Its result checks
 compare the first and last GPU iterations with the Java CPU implementation.
 The compiler supports integer and FP32 kernels, FP16 and BF16 arithmetic and
 conversions, and `Float2` and `Float4` vector operations and views. BF16 values
-keep their raw 16-bit layout. BF16 arithmetic runs in FP32 and rounds to nearest
-even after each operation. Apple M4 can flush subnormal FP32 arithmetic results
-to zero before BF16 conversion.
+keep their raw 16-bit layout. With Metal Shading Language 3.1 or later, addition,
+subtraction, and multiplication of two BF16 values use `bfloat` operators with
+rounding after each operation. Mixed BF16/FP32 operations, division, and older
+Metal language versions use FP32 arithmetic followed by BF16 rounding. Metal
+on Apple M4 can flush subnormal arithmetic results to zero.
 The compiler also supports scalar arguments, reflected helpers, workgroup-local
 and thread-private memory, and workgroup barriers. The register-tiled matmul
 variants require dimensions divisible by 64. FP64, atomics, and the HAT tile and

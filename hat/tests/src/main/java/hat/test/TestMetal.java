@@ -336,6 +336,54 @@ public class TestMetal {
     }
 
     @Reflect
+    private static void bfloatArithmeticEdges(BF16Array left, BF16Array right, BF16Array output) {
+        int i = GIX();
+        output.array(3 * i).value(BF16.add(left.array(i), right.array(i)).value());
+        output.array(3 * i + 1).value(BF16.sub(left.array(i), right.array(i)).value());
+        output.array(3 * i + 2).value(BF16.mul(left.array(i), right.array(i)).value());
+    }
+
+    @Reflect
+    private static void runBFloatArithmeticEdges(ComputeContext cc, BF16Array left, BF16Array right,
+                                                 BF16Array output) {
+        cc.dispatchKernel(NDRange.of1D(left.length()), () -> bfloatArithmeticEdges(left, right, output));
+    }
+
+    @HatTest
+    @Reflect
+    public static void testBFloatArithmeticEdges() {
+        var accelerator = accelerator();
+        // Halfway rounding in each direction, exponent limits, infinities, NaNs, and signed zeros.
+        short[] leftBits = {0x3f80, 0x3f81, 0x0080, 0x7f7f, (short) 0xff7f, 0x7f80,
+                0x7fc1, 0, (short) 0x8000, (short) 0x8000};
+        short[] rightBits = {0x3b80, 0x3b80, 0x4000, 0x7f7f, (short) 0xff7f, 0,
+                0x3f80, (short) 0xff80, (short) 0x8000, 0};
+        var left = BF16Array.create(accelerator, leftBits.length);
+        var right = BF16Array.create(accelerator, rightBits.length);
+        var output = BF16Array.create(accelerator, 3 * leftBits.length);
+        for (int i = 0; i < leftBits.length; i++) {
+            left.array(i).value(leftBits[i]);
+            right.array(i).value(rightBits[i]);
+        }
+
+        accelerator.compute(cc -> runBFloatArithmeticEdges(cc, left, right, output));
+
+        for (int i = 0; i < leftBits.length; i++) {
+            BF16 a = BF16.of(leftBits[i]);
+            BF16 b = BF16.of(rightBits[i]);
+            BF16[] expected = {BF16.add(a, b), BF16.sub(a, b), BF16.mul(a, b)};
+            for (int op = 0; op < expected.length; op++) {
+                BF16 actual = output.array(3 * i + op);
+                if (Float.isNaN(BF16.bfloat162float(expected[op]))) {
+                    assertTrue(Float.isNaN(BF16.bfloat162float(actual)));
+                } else {
+                    assertEquals(expected[op].value(), actual.value());
+                }
+            }
+        }
+    }
+
+    @Reflect
     private static void bfloatMemory(BF16Array input, F32Array output) {
         var shared = TestBFloat16Type.LocalArray.createLocal();
         var local = TestBFloat16Type.PrivateArray.createPrivate();
@@ -345,6 +393,8 @@ public class TestMetal {
         barrier();
         output.array(LIX(), BF16.bfloat162float(shared.array(1 - LIX())));
         output.array(2 + LIX(), BF16.bfloat162float(local.array(0)));
+        BF16 sum = BF16.add(shared.array(1 - LIX()), local.array(0));
+        output.array(4 + LIX(), BF16.bfloat162float(sum));
     }
 
     @Reflect
@@ -357,7 +407,7 @@ public class TestMetal {
     public static void testBFloatMemory() {
         var accelerator = accelerator();
         var input = BF16Array.create(accelerator, 2);
-        var output = F32Array.create(accelerator, 4);
+        var output = F32Array.create(accelerator, 6);
         input.array(0).value(BF16.of(-3.25f).value());
         input.array(1).value(BF16.of(1024.0f).value());
 
@@ -367,6 +417,8 @@ public class TestMetal {
         assertEquals(-3.25f, output.array(1), 0.0f);
         assertEquals(-3.25f, output.array(2), 0.0f);
         assertEquals(1024.0f, output.array(3), 0.0f);
+        assertEquals(1020.0f, output.array(4), 0.0f);
+        assertEquals(1020.0f, output.array(5), 0.0f);
     }
 
     @Reflect
