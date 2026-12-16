@@ -43,6 +43,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Random;
 
+import static hat.HATMath.min;
 import static hat.KernelContext.GIX;
 import static hat.KernelContext.GIY;
 import static hat.KernelContext.WRS;
@@ -50,6 +51,8 @@ import static hat.examples.common.StatUtils.dumpStatsToCSVFile;
 
 final class SimdGroupMatMul {
     private static final int TILE_SIZE = 8;
+    private static final int BLOCK_SIZE = 4 * TILE_SIZE;
+    private static final int BLOCKED_MIN_SIZE = 256;
 
     private SimdGroupMatMul() {
     }
@@ -85,15 +88,246 @@ final class SimdGroupMatMul {
     }
 
     @Reflect
-    private static void dispatchHalf(ComputeContext cc, F16Array left, F16Array right, F32Array output,
-                                     int size, NDRange range) {
-        cc.dispatchKernel(range, () -> multiplyHalf(left, right, output, size));
+    private static void multiplyHalfBlocked(F16Array left, F16Array right,
+                                                 F32Array output, int size) {
+        int lastTile = size - TILE_SIZE;
+        int row0 = GIY() * BLOCK_SIZE;
+        int col0 = GIX() / WRS() * BLOCK_SIZE;
+        // Repeat the last valid fragment for unused slots in partial output blocks.
+        int row1 = min(row0 + TILE_SIZE, lastTile);
+        int row2 = min(row0 + 2 * TILE_SIZE, lastTile);
+        int row3 = min(row0 + 3 * TILE_SIZE, lastTile);
+        int col1 = min(col0 + TILE_SIZE, lastTile);
+        int col2 = min(col0 + 2 * TILE_SIZE, lastTile);
+        int col3 = min(col0 + 3 * TILE_SIZE, lastTile);
+        var shape = Tensor.shape(TILE_SIZE, TILE_SIZE, TILE_SIZE);
+        Tensor acc00 = Tensor.zeros(shape, float.class);
+        Tensor acc01 = Tensor.zeros(shape, float.class);
+        Tensor acc02 = Tensor.zeros(shape, float.class);
+        Tensor acc03 = Tensor.zeros(shape, float.class);
+        Tensor acc10 = Tensor.zeros(shape, float.class);
+        Tensor acc11 = Tensor.zeros(shape, float.class);
+        Tensor acc12 = Tensor.zeros(shape, float.class);
+        Tensor acc13 = Tensor.zeros(shape, float.class);
+        Tensor acc20 = Tensor.zeros(shape, float.class);
+        Tensor acc21 = Tensor.zeros(shape, float.class);
+        Tensor acc22 = Tensor.zeros(shape, float.class);
+        Tensor acc23 = Tensor.zeros(shape, float.class);
+        Tensor acc30 = Tensor.zeros(shape, float.class);
+        Tensor acc31 = Tensor.zeros(shape, float.class);
+        Tensor acc32 = Tensor.zeros(shape, float.class);
+        Tensor acc33 = Tensor.zeros(shape, float.class);
+
+        for (int k = 0; k < size; k += TILE_SIZE) {
+            // Four left and four right fragments feed all sixteen accumulators.
+            Tensor a0 = Tensor.loadF16(left, row0, k, size, shape);
+            Tensor a1 = Tensor.loadF16(left, row1, k, size, shape);
+            Tensor a2 = Tensor.loadF16(left, row2, k, size, shape);
+            Tensor a3 = Tensor.loadF16(left, row3, k, size, shape);
+            Tensor b0 = Tensor.loadF16(right, k, col0, size, shape);
+            Tensor b1 = Tensor.loadF16(right, k, col1, size, shape);
+            Tensor b2 = Tensor.loadF16(right, k, col2, size, shape);
+            Tensor b3 = Tensor.loadF16(right, k, col3, size, shape);
+
+            acc00 = Tensor.mma(a0, b0, acc00);
+            acc01 = Tensor.mma(a0, b1, acc01);
+            acc02 = Tensor.mma(a0, b2, acc02);
+            acc03 = Tensor.mma(a0, b3, acc03);
+            acc10 = Tensor.mma(a1, b0, acc10);
+            acc11 = Tensor.mma(a1, b1, acc11);
+            acc12 = Tensor.mma(a1, b2, acc12);
+            acc13 = Tensor.mma(a1, b3, acc13);
+            acc20 = Tensor.mma(a2, b0, acc20);
+            acc21 = Tensor.mma(a2, b1, acc21);
+            acc22 = Tensor.mma(a2, b2, acc22);
+            acc23 = Tensor.mma(a2, b3, acc23);
+            acc30 = Tensor.mma(a3, b0, acc30);
+            acc31 = Tensor.mma(a3, b1, acc31);
+            acc32 = Tensor.mma(a3, b2, acc32);
+            acc33 = Tensor.mma(a3, b3, acc33);
+        }
+
+        Tensor.store(output, row0, col0, acc00, size);
+        if (col1 > col0) {
+            Tensor.store(output, row0, col1, acc01, size);
+        }
+        if (col2 > col1) {
+            Tensor.store(output, row0, col2, acc02, size);
+        }
+        if (col3 > col2) {
+            Tensor.store(output, row0, col3, acc03, size);
+        }
+        if (row1 > row0) {
+            Tensor.store(output, row1, col0, acc10, size);
+            if (col1 > col0) {
+                Tensor.store(output, row1, col1, acc11, size);
+            }
+            if (col2 > col1) {
+                Tensor.store(output, row1, col2, acc12, size);
+            }
+            if (col3 > col2) {
+                Tensor.store(output, row1, col3, acc13, size);
+            }
+        }
+        if (row2 > row1) {
+            Tensor.store(output, row2, col0, acc20, size);
+            if (col1 > col0) {
+                Tensor.store(output, row2, col1, acc21, size);
+            }
+            if (col2 > col1) {
+                Tensor.store(output, row2, col2, acc22, size);
+            }
+            if (col3 > col2) {
+                Tensor.store(output, row2, col3, acc23, size);
+            }
+        }
+        if (row3 > row2) {
+            Tensor.store(output, row3, col0, acc30, size);
+            if (col1 > col0) {
+                Tensor.store(output, row3, col1, acc31, size);
+            }
+            if (col2 > col1) {
+                Tensor.store(output, row3, col2, acc32, size);
+            }
+            if (col3 > col2) {
+                Tensor.store(output, row3, col3, acc33, size);
+            }
+        }
     }
 
     @Reflect
-    private static void dispatchBFloat(ComputeContext cc, BF16Array left, BF16Array right, F32Array output,
-                                       int size, NDRange range) {
-        cc.dispatchKernel(range, () -> multiplyBFloat(left, right, output, size));
+    private static void multiplyBFloatBlocked(BF16Array left, BF16Array right,
+                                                 F32Array output, int size) {
+        int lastTile = size - TILE_SIZE;
+        int row0 = GIY() * BLOCK_SIZE;
+        int col0 = GIX() / WRS() * BLOCK_SIZE;
+        // Repeat the last valid fragment for unused slots in partial output blocks.
+        int row1 = min(row0 + TILE_SIZE, lastTile);
+        int row2 = min(row0 + 2 * TILE_SIZE, lastTile);
+        int row3 = min(row0 + 3 * TILE_SIZE, lastTile);
+        int col1 = min(col0 + TILE_SIZE, lastTile);
+        int col2 = min(col0 + 2 * TILE_SIZE, lastTile);
+        int col3 = min(col0 + 3 * TILE_SIZE, lastTile);
+        var shape = Tensor.shape(TILE_SIZE, TILE_SIZE, TILE_SIZE);
+        Tensor acc00 = Tensor.zeros(shape, float.class);
+        Tensor acc01 = Tensor.zeros(shape, float.class);
+        Tensor acc02 = Tensor.zeros(shape, float.class);
+        Tensor acc03 = Tensor.zeros(shape, float.class);
+        Tensor acc10 = Tensor.zeros(shape, float.class);
+        Tensor acc11 = Tensor.zeros(shape, float.class);
+        Tensor acc12 = Tensor.zeros(shape, float.class);
+        Tensor acc13 = Tensor.zeros(shape, float.class);
+        Tensor acc20 = Tensor.zeros(shape, float.class);
+        Tensor acc21 = Tensor.zeros(shape, float.class);
+        Tensor acc22 = Tensor.zeros(shape, float.class);
+        Tensor acc23 = Tensor.zeros(shape, float.class);
+        Tensor acc30 = Tensor.zeros(shape, float.class);
+        Tensor acc31 = Tensor.zeros(shape, float.class);
+        Tensor acc32 = Tensor.zeros(shape, float.class);
+        Tensor acc33 = Tensor.zeros(shape, float.class);
+
+        for (int k = 0; k < size; k += TILE_SIZE) {
+            // Four left and four right fragments feed all sixteen accumulators.
+            Tensor a0 = Tensor.loadBF16(left, row0, k, size, shape);
+            Tensor a1 = Tensor.loadBF16(left, row1, k, size, shape);
+            Tensor a2 = Tensor.loadBF16(left, row2, k, size, shape);
+            Tensor a3 = Tensor.loadBF16(left, row3, k, size, shape);
+            Tensor b0 = Tensor.loadBF16(right, k, col0, size, shape);
+            Tensor b1 = Tensor.loadBF16(right, k, col1, size, shape);
+            Tensor b2 = Tensor.loadBF16(right, k, col2, size, shape);
+            Tensor b3 = Tensor.loadBF16(right, k, col3, size, shape);
+
+            acc00 = Tensor.mma(a0, b0, acc00);
+            acc01 = Tensor.mma(a0, b1, acc01);
+            acc02 = Tensor.mma(a0, b2, acc02);
+            acc03 = Tensor.mma(a0, b3, acc03);
+            acc10 = Tensor.mma(a1, b0, acc10);
+            acc11 = Tensor.mma(a1, b1, acc11);
+            acc12 = Tensor.mma(a1, b2, acc12);
+            acc13 = Tensor.mma(a1, b3, acc13);
+            acc20 = Tensor.mma(a2, b0, acc20);
+            acc21 = Tensor.mma(a2, b1, acc21);
+            acc22 = Tensor.mma(a2, b2, acc22);
+            acc23 = Tensor.mma(a2, b3, acc23);
+            acc30 = Tensor.mma(a3, b0, acc30);
+            acc31 = Tensor.mma(a3, b1, acc31);
+            acc32 = Tensor.mma(a3, b2, acc32);
+            acc33 = Tensor.mma(a3, b3, acc33);
+        }
+
+        Tensor.store(output, row0, col0, acc00, size);
+        if (col1 > col0) {
+            Tensor.store(output, row0, col1, acc01, size);
+        }
+        if (col2 > col1) {
+            Tensor.store(output, row0, col2, acc02, size);
+        }
+        if (col3 > col2) {
+            Tensor.store(output, row0, col3, acc03, size);
+        }
+        if (row1 > row0) {
+            Tensor.store(output, row1, col0, acc10, size);
+            if (col1 > col0) {
+                Tensor.store(output, row1, col1, acc11, size);
+            }
+            if (col2 > col1) {
+                Tensor.store(output, row1, col2, acc12, size);
+            }
+            if (col3 > col2) {
+                Tensor.store(output, row1, col3, acc13, size);
+            }
+        }
+        if (row2 > row1) {
+            Tensor.store(output, row2, col0, acc20, size);
+            if (col1 > col0) {
+                Tensor.store(output, row2, col1, acc21, size);
+            }
+            if (col2 > col1) {
+                Tensor.store(output, row2, col2, acc22, size);
+            }
+            if (col3 > col2) {
+                Tensor.store(output, row2, col3, acc23, size);
+            }
+        }
+        if (row3 > row2) {
+            Tensor.store(output, row3, col0, acc30, size);
+            if (col1 > col0) {
+                Tensor.store(output, row3, col1, acc31, size);
+            }
+            if (col2 > col1) {
+                Tensor.store(output, row3, col2, acc32, size);
+            }
+            if (col3 > col2) {
+                Tensor.store(output, row3, col3, acc33, size);
+            }
+        }
+    }
+
+    @Reflect
+    static void dispatchHalf(ComputeContext cc, F16Array left, F16Array right, F32Array output,
+                             int size, NDRange range, boolean blocked) {
+        if (blocked) {
+            cc.dispatchKernel(range, () -> multiplyHalfBlocked(left, right, output, size));
+        } else {
+            cc.dispatchKernel(range, () -> multiplyHalf(left, right, output, size));
+        }
+    }
+
+    @Reflect
+    static void dispatchBFloat(ComputeContext cc, BF16Array left, BF16Array right, F32Array output,
+                               int size, NDRange range, boolean blocked) {
+        if (blocked) {
+            cc.dispatchKernel(range, () -> multiplyBFloatBlocked(left, right, output, size));
+        } else {
+            cc.dispatchKernel(range, () -> multiplyBFloat(left, right, output, size));
+        }
+    }
+
+    static NDRange dispatchRange(int size, boolean blocked) {
+        int tile = blocked ? BLOCK_SIZE : TILE_SIZE;
+        int grid = Math.ceilDiv(size, tile) * tile;
+        return NDRange.NDRange2D.of(NDRange.Global2D.of(grid, grid), NDRange.Local2D.of(blocked ? 64 : 32, 1),
+                NDRange.Tile2D.of(tile, tile), NDRange.Warp2D.of(true, false));
     }
 
     static void run(ParseArgs.Options options, String name, boolean bfloat) {
@@ -108,8 +342,8 @@ final class SimdGroupMatMul {
             throw new UnsupportedOperationException("SIMD-group matmul requires the Metal backend");
         }
 
-        var range = NDRange.NDRange2D.of(NDRange.Global2D.of(size, size), NDRange.Local2D.of(128, 2),
-                NDRange.Tile2D.of(TILE_SIZE, TILE_SIZE), NDRange.Warp2D.of(true, false));
+        boolean blocked = size >= BLOCKED_MIN_SIZE;
+        var range = dispatchRange(size, blocked);
         var output = F32Array.create(accelerator, elements);
         var random = new Random(19);
         var hostLeft = new float[elements];
@@ -126,7 +360,7 @@ final class SimdGroupMatMul {
                 hostLeft[i] = BF16.bfloat162float(a);
                 hostRight[i] = BF16.bfloat162float(b);
             }
-            dispatch = (@Reflect Compute) cc -> dispatchBFloat(cc, left, right, output, size, range);
+            dispatch = (@Reflect Compute) cc -> dispatchBFloat(cc, left, right, output, size, range, blocked);
         } else {
             var left = F16Array.create(accelerator, elements);
             var right = F16Array.create(accelerator, elements);
@@ -138,7 +372,7 @@ final class SimdGroupMatMul {
                 hostLeft[i] = F16.f16ToFloat(a);
                 hostRight[i] = F16.f16ToFloat(b);
             }
-            dispatch = (@Reflect Compute) cc -> dispatchHalf(cc, left, right, output, size, range);
+            dispatch = (@Reflect Compute) cc -> dispatchHalf(cc, left, right, output, size, range, blocked);
         }
 
         float[] reference = options.checkResult() ? referenceProduct(hostLeft, hostRight, size) : null;

@@ -27,7 +27,12 @@ package matmul;
 import hat.Accelerator;
 import hat.Accelerator.Compute;
 import hat.backend.Backend;
+import hat.buffer.BF16Array;
+import hat.buffer.F16Array;
+import hat.buffer.F32Array;
 import hat.buffer.F32ArrayPadded;
+import hat.types.BF16;
+import hat.types.F16;
 import jdk.incubator.code.Reflect;
 
 import java.lang.invoke.MethodHandles;
@@ -41,6 +46,19 @@ public class MatMulChecks {
         checkVectorizedMatMul(accelerator, 128);
         checkVectorizedMatMul(accelerator, 192);
         IO.println("Vectorized FP32 MatMul matched the CPU reference on " + accelerator.backend.getName());
+
+        if (accelerator.backend.getName().equals("hat.backend.ffi.MetalBackend")) {
+            var tensorLookup = MethodHandles.privateLookupIn(SimdGroupMatMul.class, MethodHandles.lookup());
+            var tensorAccelerator = new Accelerator(tensorLookup, accelerator.backend);
+            for (boolean bfloat : new boolean[]{false, true}) {
+                checkSimdGroupMatMul(tensorAccelerator, 24, false, bfloat);
+                // A full block and all three possible partial block widths and heights.
+                for (int size : new int[]{64, 40, 48, 56}) {
+                    checkSimdGroupMatMul(tensorAccelerator, size, true, bfloat);
+                }
+            }
+            IO.println("FP16 and BF16 SIMD-group MatMul matched the CPU reference on Metal");
+        }
     }
 
     @Reflect
@@ -82,6 +100,62 @@ public class MatMulChecks {
                 if (result.array(i) != 123.0f) {
                     throw new AssertionError("MatMul wrote past the output matrix at " + i);
                 }
+            }
+        }
+    }
+
+    @Reflect
+    private static void checkSimdGroupMatMul(Accelerator accelerator, int size, boolean blocked, boolean bfloat) {
+        int elements = size * size;
+        var hostLeft = new float[elements];
+        var hostRight = new float[elements];
+        var random = new Random(20);
+        for (int i = 0; i < elements; i++) {
+            hostLeft[i] = random.nextInt(-16, 17) * 0.125f;
+            hostRight[i] = random.nextInt(-16, 17) * 0.125f;
+        }
+
+        var output = F32Array.create(accelerator, elements + 4);
+        for (int i = 0; i < output.length(); i++) {
+            output.array(i, Float.NaN);
+        }
+        var range = SimdGroupMatMul.dispatchRange(size, blocked);
+        if (bfloat) {
+            var left = BF16Array.create(accelerator, elements);
+            var right = BF16Array.create(accelerator, elements);
+            for (int i = 0; i < elements; i++) {
+                left.array(i).value(BF16.of(hostLeft[i]).value());
+                right.array(i).value(BF16.of(hostRight[i]).value());
+            }
+            accelerator.compute((@Reflect Compute) cc ->
+                    SimdGroupMatMul.dispatchBFloat(cc, left, right, output, size, range, blocked));
+        } else {
+            var left = F16Array.create(accelerator, elements);
+            var right = F16Array.create(accelerator, elements);
+            for (int i = 0; i < elements; i++) {
+                left.array(i).value(F16.of(hostLeft[i]).value());
+                right.array(i).value(F16.of(hostRight[i]).value());
+            }
+            accelerator.compute((@Reflect Compute) cc ->
+                    SimdGroupMatMul.dispatchHalf(cc, left, right, output, size, range, blocked));
+        }
+
+        for (int row = 0; row < size; row++) {
+            for (int col = 0; col < size; col++) {
+                float expected = 0.0f;
+                for (int k = 0; k < size; k++) {
+                    expected += hostLeft[row * size + k] * hostRight[k * size + col];
+                }
+                float actual = output.array(row * size + col);
+                if (actual != expected) {
+                    throw new AssertionError("Wrong SIMD-group result at (" + row + ", " + col + ") for size "
+                            + size + ", expected " + expected + ", got " + actual);
+                }
+            }
+        }
+        for (int i = elements; i < output.length(); i++) {
+            if (!Float.isNaN(output.array(i))) {
+                throw new AssertionError("SIMD-group matmul wrote past the output matrix at " + i);
             }
         }
     }

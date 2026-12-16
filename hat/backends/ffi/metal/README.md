@@ -64,12 +64,20 @@ FP16 or BF16 inputs, and FP32 accumulation and output. Metal lowers `loadF16`,
 row-major and column-major addressing are supported. BF16 fragments require
 Metal Shading Language 3.1 or later.
 
-Use a 2D range with `Tile2D.of(8, 8)` and `Warp2D.of(true, false)`. The logical
-grid dimensions must be positive multiples of eight, and the local X size must
-be a multiple of 32. Each SIMD group computes one output tile. Kernel authors
-must keep fragment operations uniform across the group and keep every loaded or
-stored tile within its matrix. The demo accepts square matrices with sides
-divisible by eight and checks all output elements against a Java FP32 reference.
+Use a 2D range with `Warp2D.of(true, false)` and a `Tile2D` whose dimensions are
+positive multiples of eight. Each SIMD group computes one logical output tile.
+The grid dimensions must be positive multiples of the corresponding tile sizes,
+and the local X size must be a multiple of 32. Kernel authors must keep fragment
+operations uniform across the group and keep each fragment access within its
+matrix.
+
+At sizes of 256 and above, the demo keeps 16 output fragments in registers in a
+32×32 tile. Each step of the inner loop loads eight input fragments and reuses
+them across the 16 multiply-accumulates. In a partial tile, the kernel repeats
+the last valid input fragment for unused slots and stores each valid output
+fragment once. Smaller matrices use an 8×8 tile per SIMD group. The demo accepts
+square matrices with sides divisible by eight and checks all output elements
+against a Java FP32 reference.
 
 Run the Java native-runtime and code generation checks after packaging.
 

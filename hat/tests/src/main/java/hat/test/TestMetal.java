@@ -43,6 +43,7 @@ import hat.types.Tensor;
 import jdk.incubator.code.Reflect;
 
 import java.lang.invoke.MethodHandles;
+import java.util.List;
 
 import static hat.KernelContext.*;
 import static hat.test.exceptions.HATAsserts.assertEquals;
@@ -94,21 +95,28 @@ public class TestMetal {
         output.array(16 * 24, 321.0f);
         var range = NDRange.NDRange2D.of(NDRange.Global2D.of(24, 16), NDRange.Local2D.of(64, 2),
                 NDRange.Tile2D.of(8, 8), NDRange.Warp2D.of(true, false));
+        var blockedRange = NDRange.NDRange2D.of(NDRange.Global2D.of(96, 32), NDRange.Local2D.of(64, 2),
+                NDRange.Tile2D.of(32, 16), NDRange.Warp2D.of(true, false));
         int inner = 16;
 
-        accelerator.compute(cc -> runSimdGroupHalf(cc, left, right, output, inner, range));
-
-        for (int row = 0; row < 16; row++) {
-            for (int col = 0; col < 24; col++) {
-                float expected = 0.0f;
-                for (int k = 0; k < 16; k++) {
-                    expected += F16.f16ToFloat(left.array(row * 16 + k))
-                            * F16.f16ToFloat(right.array(k * 24 + col));
-                }
-                assertEquals(expected, output.array(row * 24 + col), 0.0f);
+        for (var dispatchRange : List.of(range, blockedRange)) {
+            for (int i = 0; i < 16 * 24; i++) {
+                output.array(i, Float.NaN);
             }
+            accelerator.compute(cc -> runSimdGroupHalf(cc, left, right, output, inner, dispatchRange));
+
+            for (int row = 0; row < 16; row++) {
+                for (int col = 0; col < 24; col++) {
+                    float expected = 0.0f;
+                    for (int k = 0; k < 16; k++) {
+                        expected += F16.f16ToFloat(left.array(row * 16 + k))
+                                * F16.f16ToFloat(right.array(k * 24 + col));
+                    }
+                    assertEquals(expected, output.array(row * 24 + col), 0.0f);
+                }
+            }
+            assertEquals(321.0f, output.array(16 * 24), 0.0f);
         }
-        assertEquals(321.0f, output.array(16 * 24), 0.0f);
     }
 
     @Reflect
