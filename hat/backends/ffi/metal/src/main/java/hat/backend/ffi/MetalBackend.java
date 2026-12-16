@@ -51,9 +51,12 @@ public final class MetalBackend extends Backend {
 
     private static final int SIMD_GROUP_WIDTH = 32; // Apple silicon compute SIMD groups.
     private static final int SIMD_MATRIX_SIZE = 8;
+    private static final long DEFAULT_SHARED_BUFFER_LIMIT = 32L * 1024 * 1024;
 
     private final Map<KernelCallGraph, CompiledKernel> kernels = new HashMap<>();
-    private final boolean useSharedBuffers = Boolean.parseBoolean(System.getProperty("hat.metal.zeroCopy", "true"));
+    private final long sharedBufferLimit = Boolean.parseBoolean(System.getProperty("hat.metal.zeroCopy", "true"))
+            ? Long.getLong("hat.metal.zeroCopyMaxBytes", DEFAULT_SHARED_BUFFER_LIMIT)
+            : 0L;
     private MetalRuntime runtime;
 
     public MetalBackend() {
@@ -63,7 +66,8 @@ public final class MetalBackend extends Backend {
     @Override
     public MemorySegment allocateBuffer(Class<?> bufferType, long byteSize, long byteAlignment) {
         // These control records are consumed by the CPU, not bound as shader buffers.
-        if (useSharedBuffers && bufferType != ArgArray.class && bufferType != DispatchContext.class) {
+        if (byteSize > 0 && byteSize <= sharedBufferLimit
+                && bufferType != ArgArray.class && bufferType != DispatchContext.class) {
             var shared = runtime().allocateSharedBuffer(byteSize, byteAlignment, Arena.ofAuto());
             if (!shared.equals(MemorySegment.NULL)) {
                 return shared;

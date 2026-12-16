@@ -1,14 +1,16 @@
 # Metal backend for HAT
 
 The Metal backend translates reflected HAT Java kernels into Metal Shading
-Language and runs them on Apple silicon. Eligible data buffers of up to 512 KiB,
+Language and runs them on Apple silicon. Eligible data buffers of up to 32 MiB,
 including the HAT footer, are allocated in Metal shared storage when created
 through a Metal accelerator. Java and the shader access the same allocation.
 Dispatches wait for GPU writes before returning. If GPU execution fails after
 writing a shared buffer, those writes can remain visible to Java.
 
-Set `-Dhat.metal.zeroCopy=false` to allocate ordinary host buffers. Ordinary
-host buffers, larger buffers, and allocations Metal declines use staging.
+Set `-Dhat.metal.zeroCopyMaxBytes=<bytes>` to change the per-buffer limit for
+each new Metal accelerator, or `-Dhat.metal.zeroCopy=false` to disable shared
+allocation. Ordinary host buffers, buffers above the limit, and allocations
+Metal declines use staging. The device's maximum Metal buffer size also applies.
 Each queue can reuse up to four staging buffers of up to 512 KiB each.
 On macOS 12 and later, a dispatch using shared or cached buffers can wait for
 a GPU completion signal. The runtime uses ordinary command-buffer completion

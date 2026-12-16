@@ -45,7 +45,6 @@ namespace {
 constexpr unsigned MaxBufferBindings = 31;
 constexpr unsigned ReusableStagingSlots = 4;
 constexpr size_t MaxReusableBufferBytes = 512 * 1024;
-constexpr size_t MaxSharedAllocationBytes = 512 * 1024;
 constexpr uint64_t CompletionWaitMilliseconds = 2;
 
 struct DispatchQueue {
@@ -78,7 +77,7 @@ std::mutex shared_buffers_lock;
 std::unordered_map<const void *, id<MTLBuffer>> shared_buffers;
 
 id<MTLBuffer> find_shared_buffer(const void *address, size_t bytes) {
-    if (address == nullptr || bytes == 0 || bytes > MaxSharedAllocationBytes) {
+    if (address == nullptr || bytes == 0) {
         return nil;
     }
 
@@ -322,7 +321,7 @@ void hat_metal_release_device(MetalDevice *device) {
 void *hat_metal_allocate_shared_buffer(MetalDevice *device, size_t bytes, size_t alignment) {
     @autoreleasepool {
         if (device == nullptr || !device->device.hasUnifiedMemory || bytes == 0 ||
-            bytes > MaxSharedAllocationBytes || alignment == 0 || (alignment & (alignment - 1)) != 0) {
+            bytes > device->device.maxBufferLength || alignment == 0 || (alignment & (alignment - 1)) != 0) {
             return nullptr;
         }
 

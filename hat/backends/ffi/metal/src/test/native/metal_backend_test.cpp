@@ -31,6 +31,7 @@
 #include <cstddef>
 #include <future>
 #include <iostream>
+#include <limits>
 #include <memory>
 #include <new>
 #include <stdexcept>
@@ -364,8 +365,8 @@ void test_shared_buffers() {
           "The shared allocator accepted an empty buffer");
     check(hat_metal_allocate_shared_buffer(gpu.get(), sizeof(IntArray), 3) == nullptr,
           "The shared allocator accepted an invalid alignment");
-    check(hat_metal_allocate_shared_buffer(gpu.get(), 1024 * 1024, alignof(IntArray)) == nullptr,
-          "The shared allocator accepted a buffer above the small-buffer limit");
+    check(hat_metal_allocate_shared_buffer(gpu.get(), std::numeric_limits<size_t>::max(), alignof(IntArray)) == nullptr,
+          "The shared allocator accepted a buffer beyond the device limit");
 
     using Storage = std::unique_ptr<void, decltype(&hat_metal_release_shared_buffer)>;
     Storage left(hat_metal_allocate_shared_buffer(gpu.get(), sizeof(IntArray), alignof(IntArray)),
@@ -373,6 +374,13 @@ void test_shared_buffers() {
     Storage right(hat_metal_allocate_shared_buffer(gpu.get(), sizeof(IntArray), alignof(IntArray)),
                   hat_metal_release_shared_buffer);
     check(left && right, "Could not allocate shared Metal buffers");
+    constexpr size_t large_size = 4 * 1024 * 1024 + 64;
+    Storage large(hat_metal_allocate_shared_buffer(gpu.get(), large_size, alignof(IntArray)),
+                  hat_metal_release_shared_buffer);
+    check(large && hat_metal_is_shared_buffer(large.get(), large_size), "Missing large shared allocation");
+    check(!hat_metal_is_shared_buffer(large.get(), large_size - 1), "Accepted the wrong large buffer size");
+    check(static_cast<const unsigned char *>(large.get())[large_size - 1] == 0,
+          "The end of the large allocation was not initialized to zero");
     check(hat_metal_is_shared_buffer(left.get(), sizeof(IntArray)), "Missing shared allocation");
     check(!hat_metal_is_shared_buffer(left.get(), sizeof(IntArray) - 1), "Accepted the wrong shared buffer size");
     check(std::all_of(static_cast<const unsigned char *>(left.get()),
@@ -429,6 +437,9 @@ void test_shared_buffers() {
     void *released = right.get();
     right.reset();
     check(!hat_metal_is_shared_buffer(released, sizeof(IntArray)), "Released Metal storage remained registered");
+    released = large.get();
+    large.reset();
+    check(!hat_metal_is_shared_buffer(released, large_size), "Released large Metal storage remained registered");
 }
 
 void test_concurrent_dispatch() {
