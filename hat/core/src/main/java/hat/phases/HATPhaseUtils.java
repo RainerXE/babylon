@@ -328,10 +328,11 @@ public interface HATPhaseUtils {
    static boolean isArrayReference(MethodHandles.Lookup lookup, Value v) {
         return v instanceof Op.Result result && switch (result.op()) {
             case CoreOp.VarAccessOp.VarLoadOp varLoadOp -> isArrayReference(lookup, varLoadOp); // recurse
-            case CoreOp.VarOp varOp -> varOp.operands().getFirst() instanceof Op.Result varOpResult
-                    && invoke(lookup(), varOpResult.op()) instanceof OpHelper.Invoke invoke
-                    && invoke.named("array")
-                    && !isInvokeLoadingFromOnChipMemory(lookup, invoke.op());
+            case CoreOp.VarOp varOp -> !varOp.isUninitialized()
+                    && isArrayReference(lookup, varOp.operands().getFirst());
+            case JavaOp.InvokeOp invokeOp -> invokeOp.resultType() instanceof ClassType
+                    && invoke(lookup, invokeOp).named("array")
+                    && !isInvokeLoadingFromOnChipMemory(lookup, invokeOp);
             default -> false;
         };
     }

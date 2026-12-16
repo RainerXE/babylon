@@ -49,6 +49,19 @@ questions.
     <module>opencl</module>
     <module>cuda</module>
   </modules>
+  <profiles>
+    <profile>
+      <id>macos-metal</id>
+      <activation>
+        <os>
+          <family>mac</family>
+        </os>
+      </activation>
+      <modules>
+        <module>metal</module>
+      </modules>
+    </profile>
+  </profiles>
   <build>
     <plugins>
       <plugin>

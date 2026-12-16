@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2024-2025, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2024-2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -367,124 +367,101 @@ public class Main {
         }
     }
 
+    private static final int VECTOR_TILE_ROWS = 64;
+    private static final int VECTOR_TILE_COLS = 64;
+    private static final int VECTOR_TILE_K = 32;
+    private static final int VECTOR_ROWS_PER_THREAD = 8;
+    private static final int VECTOR_COLS_PER_THREAD = 4;
+    private static final int VECTOR_LOCAL_X = VECTOR_TILE_COLS / VECTOR_COLS_PER_THREAD;
+    private static final int VECTOR_LOCAL_Y = VECTOR_TILE_ROWS / VECTOR_ROWS_PER_THREAD;
+
+    private interface SharedVectorTile extends NonMappableIface {
+        float array(long index);
+
+        DeviceSchema<SharedVectorTile> deviceSchema = DeviceSchema.of(SharedVectorTile.class,
+                arr -> arr.array("array", VECTOR_TILE_K * Math.max(VECTOR_TILE_ROWS, VECTOR_TILE_COLS)));
+
+        static SharedVectorTile createLocal() {
+            return null;
+        }
+
+        default Float4 float4View(int index) {
+            return null;
+        }
+
+        default void storeFloat4View(Float4 value, int index) {
+        }
+    }
+
     /**
-     * Algorithm for MatMul using 2D Cache (shared memory), Loop Tiling and 2D Register Tiling + Vector Loads/Stores from/to
-     * global memory to shared memory.
-     *
-     * <p>
-     * We want to probe that HAT can represent more complex optimisations, and make use of the
-     * different levels of the GPU's memory hierarchy, such as shared memory (as in CUDA shared memory),
-     * and private memory. This code has been tested on NVIDIA A10 GPUs.
-     * </p>
-     *
-     * <p>
-     * The code has been adapted from CUDA to HAT based on the algorithms presented here:
-     * {@url https://siboehm.com/articles/22/CUDA-MMM}
-     * </p>
-     *
-     * @param matrixA
-     * @param matrixB
-     * @param matrixC
-     * @param size
+     * Matrix multiply with vector tile transfers and one four-column accumulator
+     * per output row. Each thread computes eight rows and four columns.
+     * The register tiling is based on {@url https://siboehm.com/articles/22/CUDA-MMM}.
      */
     @Reflect
-    public static void matrixMultiplyKernel2DRegisterTilingVectorized( F32ArrayPadded matrixA, F32ArrayPadded matrixB, F32ArrayPadded matrixC, int size) {
+    public static void matrixMultiplyKernel2DRegisterTilingVectorized(F32ArrayPadded matrixA,
+                                                                     F32ArrayPadded matrixB,
+                                                                     F32ArrayPadded matrixC, int size) {
+        int threadCol = LIX();
+        int threadRow = LIY();
+        int lane = threadRow * VECTOR_LOCAL_X + threadCol;
+        int tileRow = BIY() * VECTOR_TILE_ROWS;
+        int tileCol = BIX() * VECTOR_TILE_COLS;
+        int stride = VECTOR_LOCAL_X * VECTOR_LOCAL_Y * VECTOR_COLS_PER_THREAD;
 
-        // Configuration for the kernel: Keep in mind that if you change the following parameters,
-        // also change the scheduling (global and local work sizes).
-        final int M = size;
-        final int N = size;
-        final int K = size;
-        final int BM = 64;
-        final int BN = 64;
-        final int BK = 16;
-        final int TM = 4;
-        final int TN = 4;
+        SharedVectorTile tileA = SharedVectorTile.createLocal();
+        SharedVectorTile tileB = SharedVectorTile.createLocal();
+        Float4 sum0 = Float4.of(0.0f, 0.0f, 0.0f, 0.0f);
+        Float4 sum1 = Float4.of(0.0f, 0.0f, 0.0f, 0.0f);
+        Float4 sum2 = Float4.of(0.0f, 0.0f, 0.0f, 0.0f);
+        Float4 sum3 = Float4.of(0.0f, 0.0f, 0.0f, 0.0f);
+        Float4 sum4 = Float4.of(0.0f, 0.0f, 0.0f, 0.0f);
+        Float4 sum5 = Float4.of(0.0f, 0.0f, 0.0f, 0.0f);
+        Float4 sum6 = Float4.of(0.0f, 0.0f, 0.0f, 0.0f);
+        Float4 sum7 = Float4.of(0.0f, 0.0f, 0.0f, 0.0f);
 
-        int bx = BIX();
-        int by = BIY();
-
-        final int linearLocalId = LIY() * LSX() + LIX();
-        final int threadCol = LIX();
-        final int threadRow = LIY();
-
-        SharedMemory tileA = SharedMemory.createLocal();
-        SharedMemory tileB = SharedMemory.createLocal();
-
-        int aFrom = by * BM * size;
-        int bFrom = bx * BN;
-        int v = bx * BN;
-        int cFrom = (by * BM * size) + (v);
-
-        final int innerRowA = linearLocalId / (BK / 4);
-        final int innerColA = linearLocalId % (BK / 4);
-        final int innerRowB = linearLocalId / (BN / 4);
-        final int innerColB = linearLocalId % (BN / 4);
-
-        // Declarations of the arrays in private memory to perform register tiling
-        PrivateArray threadResults = PrivateArray.createPrivate();
-        FlatPrivate regM = FlatPrivate.createPrivate();
-        FlatPrivate regN = FlatPrivate.createPrivate();
-
-        // initialize values
-        for (int i = 0; i < (TN * TN); i++) {
-            threadResults.array(i, 0.0f);
-        }
-
-        final int extraCols = 0;
-
-        // Each thread loops over the tiles
-        for (int bkIdx = 0; bkIdx < size; bkIdx += BK) {
-
-            Float4 loadA = matrixA.float4View((innerRowA * K + innerColA * 4) + aFrom);
-            tileA.array((innerColA * 4 + 0) * BM + innerRowA, loadA.x());
-            tileA.array((innerColA * 4 + 1) * BM + innerRowA, loadA.y());
-            tileA.array((innerColA * 4 + 2) * BM + innerRowA, loadA.z());
-            tileA.array((innerColA * 4 + 3) * BM + innerRowA, loadA.w());
-
-            Float4 loadB = matrixB.float4View((innerRowB * N + innerColB * 4) + bFrom);
-            tileB.array(innerRowB * (BN + extraCols) + innerColB * 4 + 0, loadB.x());
-            tileB.array(innerRowB * (BN + extraCols) + innerColB * 4 + 1, loadB.y());
-            tileB.array(innerRowB * (BN + extraCols) + innerColB * 4 + 2, loadB.z());
-            tileB.array(innerRowB * (BN + extraCols) + innerColB * 4 + 3, loadB.w());
-
+        for (int tile = 0; tile < size; tile += VECTOR_TILE_K) {
+            for (int index = lane * VECTOR_COLS_PER_THREAD;
+                 index < VECTOR_TILE_ROWS * VECTOR_TILE_K; index += stride) {
+                int row = tileRow + index / VECTOR_TILE_K;
+                int col = tile + index % VECTOR_TILE_K;
+                Float4 values = matrixA.float4View(row * size + col);
+                tileA.storeFloat4View(values, index);
+            }
+            for (int index = lane * VECTOR_COLS_PER_THREAD;
+                 index < VECTOR_TILE_K * VECTOR_TILE_COLS; index += stride) {
+                int row = tile + index / VECTOR_TILE_COLS;
+                int col = tileCol + index % VECTOR_TILE_COLS;
+                Float4 values = matrixB.float4View(row * size + col);
+                tileB.storeFloat4View(values, index);
+            }
             barrier();
 
-            aFrom += (BK);
-            int f = BK * size;
-            bFrom += f;
-
-            // Per-thread, we load the data from the shared memory into register for both
-            // array A and array B (matrix A and B), and then perform the reduction within
-            // the small region in private memory.
-            for (int dotIdx = 0; dotIdx < BK; dotIdx++) {
-                // block into registers
-                for (int i = 0; i < TM; i++) {
-                    regM.array(i, tileA.array(dotIdx * BM + threadRow * TM + i));
-                }
-                for (int i = 0; i < TN; i++) {
-                    regN.array(i, tileB.array(dotIdx * (BN + extraCols) + threadCol * TN + i));
-                }
-                for (int resIdxM = 0; resIdxM < TM; resIdxM++) {
-                    for (int resIdxN = 0; resIdxN < TN; resIdxN++) {
-                        float val = regM.array(resIdxM) * regN.array(resIdxN);
-                        float acc = threadResults.array(resIdxM * TN + resIdxN);
-                        acc += val;
-                        threadResults.array((resIdxM * TN + resIdxN), (acc));
-                    }
-                }
+            for (int k = 0; k < VECTOR_TILE_K; k++) {
+                int a = threadRow * VECTOR_ROWS_PER_THREAD * VECTOR_TILE_K + k;
+                Float4 b = tileB.float4View(k * VECTOR_TILE_COLS + threadCol * VECTOR_COLS_PER_THREAD);
+                sum0 = Float4.add(sum0, Float4.mul(b, tileA.array(a)));
+                sum1 = Float4.add(sum1, Float4.mul(b, tileA.array(a + VECTOR_TILE_K)));
+                sum2 = Float4.add(sum2, Float4.mul(b, tileA.array(a + 2 * VECTOR_TILE_K)));
+                sum3 = Float4.add(sum3, Float4.mul(b, tileA.array(a + 3 * VECTOR_TILE_K)));
+                sum4 = Float4.add(sum4, Float4.mul(b, tileA.array(a + 4 * VECTOR_TILE_K)));
+                sum5 = Float4.add(sum5, Float4.mul(b, tileA.array(a + 5 * VECTOR_TILE_K)));
+                sum6 = Float4.add(sum6, Float4.mul(b, tileA.array(a + 6 * VECTOR_TILE_K)));
+                sum7 = Float4.add(sum7, Float4.mul(b, tileA.array(a + 7 * VECTOR_TILE_K)));
             }
             barrier();
         }
 
-        // Finally, we store the results of the reductions for the whole 2D register block into global memory.
-        // Essentially, each thread compute a small block of TM * TN sub-block size.
-        for (int resIdxM = 0; resIdxM < TM; resIdxM++) {
-            for (int resIdxN = 0; resIdxN < TN; resIdxN++) {
-                float value = threadResults.array(resIdxM * TN + resIdxN);
-                matrixC.array((((threadRow * TM + resIdxM) * N + threadCol * TN + resIdxN) + (cFrom)), value);
-            }
-        }
+        int output = (tileRow + threadRow * VECTOR_ROWS_PER_THREAD) * size
+                + tileCol + threadCol * VECTOR_COLS_PER_THREAD;
+        matrixC.storeFloat4View(sum0, output);
+        matrixC.storeFloat4View(sum1, output + size);
+        matrixC.storeFloat4View(sum2, output + 2 * size);
+        matrixC.storeFloat4View(sum3, output + 3 * size);
+        matrixC.storeFloat4View(sum4, output + 4 * size);
+        matrixC.storeFloat4View(sum5, output + 5 * size);
+        matrixC.storeFloat4View(sum6, output + 6 * size);
+        matrixC.storeFloat4View(sum7, output + 7 * size);
     }
 
     private interface SharedMemoryHalf extends NonMappableIface {
@@ -714,7 +691,7 @@ public class Main {
 
     @Reflect
     public static void matrixMultiply2DLIF16(ComputeContext cc, F16Array matrixA, F16Array matrixB, F32Array matrixC, int globalSize) {
-        cc.dispatchKernel(of2D(2048, 64, 128, 4),
+        cc.dispatchKernel(of2D(globalSize, globalSize, BLOCK_SIZE, BLOCK_SIZE),
                 () -> matrixMultiplyKernel2DLIF16( matrixA, matrixB, matrixC, globalSize)
         );
     }
@@ -741,11 +718,10 @@ public class Main {
 
     @Reflect
     public static void matrixMultiply2DRegisterTilingVectorizedAccesses(ComputeContext cc, F32ArrayPadded matrixA, F32ArrayPadded matrixB, F32ArrayPadded matrixC, int globalSize) {
-        // Note: if we change the static constant BM, we also need to adapt the BM and BN within the kernel to match the same value
-        int size = ceil(globalSize, BM) * BLOCK_SIZE;
-        cc.dispatchKernel(of2D(size, size, BLOCK_SIZE, BLOCK_SIZE),
-                () -> matrixMultiplyKernel2DRegisterTilingVectorized( matrixA, matrixB, matrixC, globalSize)
-        );
+        int globalX = ceil(globalSize, VECTOR_TILE_COLS) * VECTOR_LOCAL_X;
+        int globalY = ceil(globalSize, VECTOR_TILE_ROWS) * VECTOR_LOCAL_Y;
+        cc.dispatchKernel(of2D(globalX, globalY, VECTOR_LOCAL_X, VECTOR_LOCAL_Y),
+                () -> matrixMultiplyKernel2DRegisterTilingVectorized(matrixA, matrixB, matrixC, globalSize));
     }
 
     @Reflect
@@ -1017,7 +993,7 @@ public class Main {
                         } else {
                             gotValue = matrixC.array(i * size + j);
                         }
-                        if (Math.abs(expectedValue - gotValue) > 0.01f) {
+                        if (!(Math.abs(expectedValue - gotValue) <= 0.01f)) {
                             IO.println(expectedValue + " != " + gotValue);
                             isCorrect = false;
                             break;

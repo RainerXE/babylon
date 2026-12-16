@@ -1,0 +1,280 @@
+/*
+ * Copyright (c) 2026, Oracle and/or its affiliates. All rights reserved.
+ * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
+ *
+ * This code is free software; you can redistribute it and/or modify it
+ * under the terms of the GNU General Public License version 2 only, as
+ * published by the Free Software Foundation.  Oracle designates this
+ * particular file as subject to the "Classpath" exception as provided
+ * by Oracle in the LICENSE file that accompanied this code.
+ *
+ * This code is distributed in the hope that it will be useful, but WITHOUT
+ * ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+ * FITNESS FOR A PARTICULAR PURPOSE.  See the GNU General Public License
+ * version 2 for more details (a copy is included in the LICENSE file that
+ * accompanied this code).
+ *
+ * You should have received a copy of the GNU General Public License version
+ * 2 along with this work; if not, write to the Free Software Foundation,
+ * Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301 USA.
+ *
+ * Please contact Oracle, 500 Oracle Parkway, Redwood Shores, CA 94065 USA
+ * or visit www.oracle.com if you need additional information or have any
+ * questions.
+ */
+package hat.backend.ffi;
+
+import hat.callgraph.KernelCallGraph;
+import hat.codebuilders.C99HATKernelBuilder;
+import hat.codetypes.TileType;
+import hat.dialect.BinaryOpEnum;
+import jdk.incubator.code.Op;
+import jdk.incubator.code.dialect.core.CoreOp;
+import jdk.incubator.code.dialect.java.JavaType;
+import jdk.incubator.code.dialect.java.PrimitiveType;
+import optkl.FuncOpParams;
+import optkl.OpHelper.Invoke;
+import optkl.codebuilders.ScopedCodeBuilderContext;
+
+import java.util.List;
+import java.util.function.Consumer;
+
+final class MetalHATKernelBuilder extends C99HATKernelBuilder<MetalHATKernelBuilder> {
+    MetalHATKernelBuilder(KernelCallGraph graph) {
+        super(graph, new ScopedCodeBuilderContext(graph.lookup(), graph.callDag.entryPoint.funcOp()));
+    }
+
+    @Override
+    public MetalHATKernelBuilder defines() {
+        return emitText("""
+                #include <metal_stdlib>
+                using namespace metal;
+
+                #define HAT_KERNEL kernel
+                #define HAT_FUNC inline
+                #define HAT_GLOBAL_MEM device
+                #define HAT_LOCAL_MEM threadgroup
+
+                struct HatWorkItem {
+                    uint3 globalId;
+                    uint3 globalSize;
+                    uint3 localId;
+                    uint3 localSize;
+                    uint3 groupId;
+                    uint3 groupCount;
+                    uint simdWidth;
+                };
+
+                #define HAT_GIX int(hat_work_item.globalId.x)
+                #define HAT_GIY int(hat_work_item.globalId.y)
+                #define HAT_GIZ int(hat_work_item.globalId.z)
+                #define HAT_GSX int(hat_work_item.globalSize.x)
+                #define HAT_GSY int(hat_work_item.globalSize.y)
+                #define HAT_GSZ int(hat_work_item.globalSize.z)
+                #define HAT_LIX int(hat_work_item.localId.x)
+                #define HAT_LIY int(hat_work_item.localId.y)
+                #define HAT_LIZ int(hat_work_item.localId.z)
+                #define HAT_LSX int(hat_work_item.localSize.x)
+                #define HAT_LSY int(hat_work_item.localSize.y)
+                #define HAT_LSZ int(hat_work_item.localSize.z)
+                #define HAT_BIX int(hat_work_item.groupId.x)
+                #define HAT_BIY int(hat_work_item.groupId.y)
+                #define HAT_BIZ int(hat_work_item.groupId.z)
+                #define HAT_BSX int(hat_work_item.groupCount.x)
+                #define HAT_BSY int(hat_work_item.groupCount.y)
+                #define HAT_BSZ int(hat_work_item.groupCount.z)
+                #define HAT_WRS int(hat_work_item.simdWidth)
+                #define HAT_BARRIER threadgroup_barrier(mem_flags::mem_threadgroup | mem_flags::mem_device)
+
+                template<class T, size_t N>
+                inline device T *hat_buffer_data(device T (&elements)[N]) {
+                    return elements;
+                }
+
+                """)
+                .when(useS16Types(), _ -> emitText("""
+                        #pragma METAL fp math_mode(safe)
+                        #pragma METAL fp contract(off)
+
+                        struct F16_t {
+                            half value;
+                        };
+
+                        #define F16_OF(value) F16_t{half(value)}
+                        #define F16_TO_FLOAT_0(val) float((val)->value)
+                        #define F16_TO_FLOAT_1(val) float((val).value)
+
+                        """))
+                .when(useVectors(), _ -> emitText("""
+                        // HAT vector views can begin at any scalar element.
+                        template<typename Packed>
+                        inline device Packed &hat_vector_at(device float *elements) {
+                            return *reinterpret_cast<device Packed *>(elements);
+                        }
+
+                        template<typename Packed>
+                        inline threadgroup Packed &hat_vector_at(threadgroup float *elements) {
+                            return *reinterpret_cast<threadgroup Packed *>(elements);
+                        }
+
+                        template<typename Packed>
+                        inline thread Packed &hat_vector_at(thread float *elements) {
+                            return *reinterpret_cast<thread Packed *>(elements);
+                        }
+
+                        #define HAT_VECTOR_DATA_0(addr) hat_buffer_data((addr)->array)
+                        #define HAT_VECTOR_DATA_1(addr) ((addr).array)
+                        #define HAT_VECTOR_AT(N, addr, index, local) \
+                            hat_vector_at<packed_float##N>(HAT_VECTOR_DATA_##local(addr) + (index))
+                        #define VLOADN(N, addr, index, local) float##N(HAT_VECTOR_AT(N, addr, index, local))
+                        #define VSTOREN(N, addr, index, local, val) \
+                            (HAT_VECTOR_AT(N, addr, index, local) = packed_float##N(val))
+                        #define VECTOR_OF2(type, x, y) type##2(x, y)
+                        #define VECTOR_OF3(type, x, y, z) type##3(x, y, z)
+                        #define VECTOR_OF4(type, x, y, z, w) type##4(x, y, z, w)
+                        #define VSELECT_LOAD(vec, lane) ((vec).lane)
+                        #define VSELECT_STORE(vec, lane, val) ((vec).lane = (val))
+
+                        """));
+    }
+
+    @Override
+    protected void kernelParameters(List<FuncOpParams.Info> parameters) {
+        commaNlSeparated(parameters, parameter -> {
+            if (parameter.isPrimitive()) {
+                keyword("constant").sp().type((JavaType) parameter.javaType)
+                        .sp().ampersand().varName(parameter.varOp);
+            } else {
+                declareParam(parameter);
+            }
+            sp().emitText("[[buffer(" + parameter.idx + ")]]");
+        });
+        if (!parameters.isEmpty()) {
+            comma().nl();
+        }
+        commaNlSeparated(List.of(
+                "uint3 hat_global_id [[thread_position_in_grid]]",
+                "uint3 hat_global_size [[threads_per_grid]]",
+                "uint3 hat_local_id [[thread_position_in_threadgroup]]",
+                "uint3 hat_local_size [[threads_per_threadgroup]]",
+                "uint3 hat_group_id [[threadgroup_position_in_grid]]",
+                "uint3 hat_group_count [[threadgroups_per_grid]]",
+                "uint hat_simd_width [[threads_per_simdgroup]]"), this::emitText);
+    }
+
+    @Override
+    protected void kernelBody() {
+        emitText("const HatWorkItem hat_work_item = {hat_global_id, hat_global_size, "
+                + "hat_local_id, hat_local_size, hat_group_id, hat_group_count, hat_simd_width};").nl();
+        super.kernelBody();
+    }
+
+    @Override
+    protected void functionParameters(List<FuncOpParams.Info> parameters) {
+        super.functionParameters(parameters);
+        if (!parameters.isEmpty()) {
+            comma().nl();
+        }
+        emitText("thread const HatWorkItem &hat_work_item");
+    }
+
+    @Override
+    protected void generateFunctionCall(Invoke invoke) {
+        if (invoke.targetMethodModelOrNull() == null) {
+            throw new UnsupportedOperationException("Metal requires a reflected function: " + invoke.name());
+        }
+        funcName(invoke.op()).paren(_ -> {
+            commaSpaceSeparated(invoke.op().operands(), operand -> recurseResultOrThrow(operand));
+            if (!invoke.op().operands().isEmpty()) {
+                comma().sp();
+            }
+            id("hat_work_item");
+        });
+    }
+
+    @Override
+    protected void bufferArrayReference(Runnable field) {
+        id("hat_buffer_data").paren(_ -> field.run());
+    }
+
+    @Override
+    protected String mapMathIntrinsic(String name) {
+        return switch (name) {
+            case "maxf", "maxf16" -> "fmax";
+            case "minf", "minf16" -> "fmin";
+            case "min" -> "min";
+            case "sqrtf" -> "sqrt";
+            case "cosf", "native_cosf" -> "cos";
+            case "sinf", "native_sinf" -> "sin";
+            case "tanf", "native_tanf" -> "tan";
+            case "expf", "expf16", "native_exp" -> "exp";
+            default -> throw new UnsupportedOperationException("Unsupported Metal math operation: " + name);
+        };
+    }
+
+    @Override
+    protected MetalHATKernelBuilder atomicInc(Op.Result instance, String name) {
+        throw new UnsupportedOperationException("Metal does not support HAT atomics");
+    }
+
+    @Override
+    protected MetalHATKernelBuilder hatBinaryVectorOp(Invoke invoke) {
+        return paren(_ -> {
+            recurseResultOrThrow(invoke.op().operands().getFirst());
+            sp().id(BinaryOpEnum.of(invoke.op()).symbol()).sp();
+            recurseResultOrThrow(invoke.op().operands().get(1));
+        });
+    }
+
+    @Override
+    protected MetalHATKernelBuilder varOpForVectors(CoreOp.VarOp varOp) {
+        if (!(varOp.varValueType() instanceof PrimitiveType)) {
+            keyword("auto").sp().varName(varOp).assign()
+                    .recurseResultOrThrow(varOp.operands().getFirst());
+        }
+        return self();
+    }
+
+    @Override
+    protected MetalHATKernelBuilder varOpForNarrowType(CoreOp.VarOp varOp) {
+        return f16Type().sp().varName(varOp).assign()
+                .recurseResultOrThrow(varOp.operands().getFirst());
+    }
+
+    @Override
+    protected MetalHATKernelBuilder aggregateInitializer(Consumer<MetalHATKernelBuilder> typeBuilder,
+                                                         Consumer<MetalHATKernelBuilder> valueBuilder) {
+        typeBuilder.accept(self());
+        return brace(_ -> id("half").paren(valueBuilder));
+    }
+
+    @Override
+    protected MetalHATKernelBuilder varOpTile(CoreOp.VarOp varOp) {
+        throw new UnsupportedOperationException("Metal does not support HAT tiles");
+    }
+
+    @Override
+    protected MetalHATKernelBuilder tileDeviceKernelDeclaration(TileType type) {
+        throw new UnsupportedOperationException("Metal does not support HAT tiles");
+    }
+
+    @Override
+    protected MetalHATKernelBuilder hatTileAlignOperation(Invoke invoke) {
+        throw new UnsupportedOperationException("Metal does not support HAT tiles");
+    }
+
+    @Override
+    protected MetalHATKernelBuilder hatTensorCreateOperation(Invoke invoke) {
+        throw new UnsupportedOperationException("Metal does not support HAT tensors");
+    }
+
+    @Override
+    protected MetalHATKernelBuilder hatTensorLoad(Invoke invoke) {
+        throw new UnsupportedOperationException("Metal does not support HAT tensors");
+    }
+
+    @Override
+    protected MetalHATKernelBuilder hatTensorStore(Invoke invoke) {
+        throw new UnsupportedOperationException("Metal does not support HAT tensors");
+    }
+}

@@ -24,11 +24,18 @@
  */
 package hat.codebuilders;
 
+import hat.Config;
 import hat.KernelContext;
 import hat.TileContext;
+import hat.annotations.Kernel;
+import hat.annotations.Preformatted;
+import hat.annotations.TypeDef;
 import hat.buffer.*;
+import hat.callgraph.IfaceDataDag;
 import hat.callgraph.KernelCallGraph;
+import hat.callgraph.MethodCallDag;
 import hat.codetypes.TileType;
+import hat.device.DeviceSchema;
 import hat.device.NonMappableIface;
 import hat.dialect.HATPtrOp;
 import hat.phases.HATArrayViewPhase;
@@ -39,6 +46,7 @@ import hat.types.BF16;
 import hat.types.F16;
 import hat.types.Tensor;
 import jdk.incubator.code.Block;
+import jdk.incubator.code.CodeTransformer;
 import jdk.incubator.code.dialect.java.ClassType;
 import jdk.incubator.code.dialect.java.JavaOp;
 import jdk.incubator.code.dialect.java.JavaType;
@@ -50,20 +58,26 @@ import optkl.OpHelper;
 import hat.phases.VarTable;
 import optkl.codebuilders.ScopedCodeBuilderContext;
 import optkl.ifacemapper.BoundSchema;
+import optkl.ifacemapper.Buffer;
+import optkl.ifacemapper.MappableIface;
 import optkl.ifacemapper.Schema;
 import jdk.incubator.code.Op;
 import optkl.FuncOpParams;
 import optkl.util.Regex;
 import optkl.util.Mutable;
 import jdk.incubator.code.dialect.core.CoreOp;
+import jdk.incubator.code.dialect.core.VarType;
 
 import java.lang.invoke.MethodHandles;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Random;
+import java.util.Set;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.Consumer;
 import java.util.stream.Stream;
@@ -117,6 +131,95 @@ public abstract class C99HATKernelBuilder<T extends C99HATKernelBuilder<T>> exte
         super(scopedCodeBuilderContext);
         this.kernelCallGraph = kernelCallGraph;
         this.varTable = kernelCallGraph.getVarTable();
+    }
+
+    public final String build(Config config, Object... args) {
+        defines().types();
+
+        var preformattedAnnotation = kernelCallGraph.callDag.entryPoint.method().getAnnotation(Preformatted.class);
+        var visitedAlready = new HashSet<Schema.IfaceType>();
+        Arrays.stream(args)
+                .filter(arg -> arg instanceof Buffer)
+                .map(arg -> (Buffer) arg)
+                .forEach(ifaceBuffer -> {
+                    BoundSchema<?> boundSchema = MappableIface.getBoundSchema(ifaceBuffer);
+                    boundSchema.schema().rootIfaceType.visitUniqueTypes(t -> {
+                        if (visitedAlready.add(t)) { // true first time we see this type
+                            if (preformattedAnnotation == null) {
+                                typedef(boundSchema, t);
+                            }
+                        }
+                    });
+                });
+
+
+        var kernelAnnotation = kernelCallGraph.callDag.entryPoint.method().getAnnotation(Kernel.class);
+        if (kernelAnnotation != null) {
+            // If we find a kernelAnnotation we can't trust the data in kernelCallGraph's state.
+            kernelCallGraph.setUsesAtomics(true);
+            kernelCallGraph.accessedFP16Classes.addAll(List.of(F16.class, BF16.class));
+            kernelCallGraph.setUsesBarrier(true);
+
+            var typedefAnnotation = kernelCallGraph.callDag.entryPoint.method().getAnnotation(TypeDef.class);
+            if (typedefAnnotation != null) {
+                lineComment("Preformatted typedef body from @Typedef annotation");
+                typedefStruct(typedefAnnotation.name(), _ -> preformatted(typedefAnnotation.body())).semicolon().nl();
+            }
+            if (preformattedAnnotation != null) {
+                lineComment("Preformatted text from @Preformatted annotation");
+                preformatted(preformattedAnnotation.value());
+            }
+            lineComment("Preformatted code body from @Kernel annotation");
+            preformatted(kernelAnnotation.value());
+        } else {
+            Set<Class<?>> typeDefined = new HashSet<>();
+            typeDefined.add(F16.class);
+            typeDefined.add(BF16.class);
+            kernelCallGraph.accessedNonMappableIfaceClasses.stream()
+                    .filter(c->!typeDefined.contains(c))
+                    .map(c->(Class<NonMappableIface>) c) // why do we need to do this.
+                    .forEach(c -> {
+                        // We create a dag of iface references rooted at c
+                        var ifaceDataDag = new IfaceDataDag<NonMappableIface>(dag -> {
+                            var entryPoint = dag.getNode(c);
+                            dag.methodsWithIfaceReturnTypes(c).forEach(ifaceInfo ->
+                                 dag.addEdge(entryPoint, dag.getNode(ifaceInfo.clazz())) // this recurses with each added class
+                            );
+                        });
+                        // Now we can generate typedefs in rankOrder (so inner typedefs first)
+                        if (ifaceDataDag.isDag()) {
+                            ifaceDataDag.rankOrdered.stream()
+                                    .filter(ifaceInfo -> !typeDefined.contains(ifaceInfo.clazz()))
+                                    .forEach(ifaceInfo -> typeDefined.add(
+                                            DeviceSchema.getDeviceSchemaOrThrow(ifaceInfo.clazz()).typedef(self()).clazz()
+                                    )
+                            );
+                        } else  {
+                            typeDefined.add(DeviceSchema.getDeviceSchemaOrThrow(c).typedef(self()).clazz());
+                        }
+                    });
+
+            // This is a slight hack for Shader support.
+            if (!kernelCallGraph.accessedVecClasses.isEmpty()) {
+                C99VecAndMatHandler.createVecFunctions(self());
+            }
+
+            kernelCallGraph.callDag.rankOrdered.stream()
+                    .filter(m -> m instanceof MethodCallDag.OtherMethodCall)
+                    .forEach(m -> nl().kernelMethod(m.funcOp()).nl());
+
+            nl().kernelEntrypoint().nl();
+
+            if (config.showKernelModel()) {
+                IO.println("Non Lowered");
+                IO.println(kernelCallGraph.callDag.entryPoint.funcOp().toText());
+            }
+            if (config.showLoweredKernelModel()) {
+                IO.println("Lowered");
+                IO.println(kernelCallGraph.callDag.entryPoint.funcOp().transform(CodeTransformer.LOWERING_TRANSFORMER).toText());
+            }
+        }
+        return toString();
     }
 
     protected boolean useVectors() {
@@ -236,7 +339,7 @@ public abstract class C99HATKernelBuilder<T extends C99HATKernelBuilder<T>> exte
     }
 
     public final T HAT_WARP_SIZE() {
-        return hatWarpSize();
+        return id("HAT_WRS");
     }
 
     public final T kernelDeclaration(CoreOp.FuncOp funcOp) {
@@ -431,12 +534,7 @@ public abstract class C99HATKernelBuilder<T extends C99HATKernelBuilder<T>> exte
             } else if (funcOp.body().yieldType() instanceof TileType) {
                 functionDeclaration((TileType) funcOp.body().yieldType(), funcOp);
             }
-            parenNlIndented(_ ->
-                    commaNlSeparated(
-                            new FuncOpParams(funcOp).list(),
-                            this::declareParam
-                    )
-            );
+            parenNlIndented(_ -> functionParameters(new FuncOpParams(funcOp).list()));
 
             braceNlIndented(_ ->
                     nlSeparated(
@@ -448,20 +546,25 @@ public abstract class C99HATKernelBuilder<T extends C99HATKernelBuilder<T>> exte
         return self();
     }
 
+    protected void functionParameters(List<FuncOpParams.Info> parameters) {
+        commaNlSeparated(parameters, this::declareParam);
+    }
+
+    protected void kernelParameters(List<FuncOpParams.Info> parameters) {
+        commaNlSeparated(parameters, this::declareParam);
+    }
+
+    protected void kernelBody() {
+        nlSeparated(OpHelper.Statement.statements(scopedCodeBuilderContext().funcOp()
+                .bodies().getFirst().entryBlock()), this::statement);
+    }
+
     public final T kernelEntrypoint() {
         nl();
         scopedCodeBuilderContext().funcScope(scopedCodeBuilderContext().funcOp(), () ->
                 kernelDeclaration(scopedCodeBuilderContext().funcOp())
-                        .parenNlIndented(_ -> commaNlSeparated(
-                                scopedCodeBuilderContext().paramTable.list(),
-                                this::declareParam)
-                        )
-                        .braceNlIndented(_ -> nlSeparated(
-                                        OpHelper.Statement.statements(scopedCodeBuilderContext().funcOp().bodies().getFirst().entryBlock()),
-                                        this::statement
-                                )
-                        )
-        );
+                        .parenNlIndented(_ -> kernelParameters(scopedCodeBuilderContext().paramTable.list()))
+                        .braceNlIndented(_ -> kernelBody()));
         return self();
     }
 
@@ -636,8 +739,11 @@ public abstract class C99HATKernelBuilder<T extends C99HATKernelBuilder<T>> exte
         return self();
     }
 
+    protected void bufferArrayReference(Runnable field) {
+        field.run();
+    }
+
     private T ptrAccess(HATPtrOp hatPtrOp) {
-        id(hatPtrOp.name());
         boolean isLocalOrPrivateDS = false;
         if (((Op.Result) hatPtrOp.operands().getFirst()).op() instanceof CoreOp.VarAccessOp.VarLoadOp varLoadOp) {
             Op resolve = scopedCodeBuilderContext().resolve(varLoadOp.operands().getFirst());
@@ -657,13 +763,17 @@ public abstract class C99HATKernelBuilder<T extends C99HATKernelBuilder<T>> exte
             }
         }
 
-        dotOrArrow(isLocalOrPrivateDS);
-
         if (hatPtrOp instanceof HATPtrOp.HATPtrLengthOp) {
-            id("length");
+            id(hatPtrOp.name()).dotOrArrow(isLocalOrPrivateDS).id("length");
         } else {
             final boolean finalIsLocalOrPrivateDS = isLocalOrPrivateDS;
-            id(ARRAY).sbrace(_ -> {
+            Runnable field = () -> id(hatPtrOp.name()).dotOrArrow(finalIsLocalOrPrivateDS).id(ARRAY);
+            if (isLocalOrPrivateDS) {
+                field.run();
+            } else {
+                bufferArrayReference(field);
+            }
+            sbrace(_ -> {
                 paren(_ -> id("long")); // is this a cast (long)  maybe cast(_->typeName("long"))?
                 paren(_ -> {
                     if (hatPtrOp.strides().size() > 1) {
@@ -922,36 +1032,38 @@ public abstract class C99HATKernelBuilder<T extends C99HATKernelBuilder<T>> exte
             // implement a load from global memory from an F16Array and directly use it for a math operation.
             // In this case, we need to add an extra parenthesis.
             boolean narrowTypeCast = isInvokeFromNarrowTypeConversion(scopedCodeBuilderContext.lookup(), invoke.op());
-            parenWhen(narrowTypeCast, _ -> {
-                parenWhen(
-                        invoke.operandCount() > 1
-                                && invoke(scopedCodeBuilderContext().lookup(), instance.op()) instanceof Invoke invoke0
-                                && invoke0.returnsClassType(),
-                        // When we have patterns like:
-                        //
-                        // myiFaceArray.array().value(storeAValue);
-                        //
-                        // We need to generate extra parenthesis to make the struct pointer accessor "->" correct.
-                        // This is a common pattern when we have a IFace type that contains a subtype based on
-                        // struct or union.
-                        // An example of this is for the type F16Array.
-                        // The following expression checks that the current invokeOp has at least 2 operands:
-                        // Why 2?
-                        // - The first one is another invokeOp to load the inner struct from an IFace data structure.
-                        //   The first operand is also assignable.
-                        // - The second one is the store value, but this depends on the semantics and definition
-                        //   of the user code.
-                        _ -> {
-                            when(invoke.returnsClassType(), _ -> ampersand());
-                            recurse(instance.op());
-                        });
-
-                // Check if the varOpLoad that could follow corresponds to a local/private type
-                // We need to check for the HATMemoryVarOp until we replace all HAT<>VarOps with CoreOp.VarOp
+            parenWhen(narrowTypeCast || invoke.returnsClassType(), _ -> {
                 boolean isLocalOrPrivateDS = isInvokeFromSharedOrPrivate(instance, invoke);
-                dotOrArrow(isLocalOrPrivateDS);
-
-                funcName(invoke.op());
+                // Take the address of the selected element after adapting the buffer array.
+                when(invoke.returnsClassType(), _ -> ampersand());
+                Runnable field = () -> {
+                    parenWhen(
+                            invoke.operandCount() > 1
+                                    && invoke(scopedCodeBuilderContext().lookup(), instance.op()) instanceof Invoke invoke0
+                                    && invoke0.returnsClassType(),
+                            // When we have patterns like:
+                            //
+                            // myiFaceArray.array().value(storeAValue);
+                            //
+                            // We need to generate extra parenthesis to make the struct pointer accessor "->" correct.
+                            // This is a common pattern when we have a IFace type that contains a subtype based on
+                            // struct or union.
+                            // An example of this is for the type F16Array.
+                            // The following expression checks that the current invokeOp has at least 2 operands:
+                            // Why 2?
+                            // - The first one is another invokeOp to load the inner struct from an IFace data structure.
+                            //   The first operand is also assignable.
+                            // - The second one is the store value, but this depends on the semantics and definition
+                            //   of the user code.
+                            _ -> recurse(instance.op()));
+                    dotOrArrow(isLocalOrPrivateDS).funcName(invoke.op());
+                };
+                boolean indexed = invoke.operandCount() == (invoke.returnsVoid() ? 3 : 2);
+                if (indexed && !isLocalOrPrivateDS) {
+                    bufferArrayReference(field);
+                } else {
+                    field.run();
+                }
 
                 if (invoke.returnsVoid()) {//   setter
                     switch (invoke.operandCount()) {
@@ -984,7 +1096,11 @@ public abstract class C99HATKernelBuilder<T extends C99HATKernelBuilder<T>> exte
         MethodHandles.Lookup lookup = scopedCodeBuilderContext().lookup();
         var invoke = invoke(lookup, invokeOp);
         if (invoke instanceof Invoke.Static staticInvoke && staticInvoke.refIs(KernelContext.class) && invoke.nameMatchesRegex(KernelContext.threadAccessRegex)) {
-            id("HAT_" + invoke.name().toUpperCase()); // toUppercase is for barrier()
+            if (invoke.name().equals("WRS")) {
+                HAT_WARP_SIZE();
+            } else {
+                id("HAT_" + invoke.name().toUpperCase(java.util.Locale.ROOT)); // barrier becomes HAT_BARRIER
+            }
         } else if (isVecInvoke(invoke)) { // hacked for vec op calls.
             handleInvoke(self(), invoke);
         } else if (isVectorOperation(lookup, invokeOp)) {
@@ -1013,7 +1129,7 @@ public abstract class C99HATKernelBuilder<T extends C99HATKernelBuilder<T>> exte
         return self();
     }
 
-    private void generateFunctionCall(Invoke invoke) {
+    protected void generateFunctionCall(Invoke invoke) {
         funcName(invoke.op()).paren(_ ->
                 commaSpaceSeparated(invoke.op().operands(),
                         op -> {
@@ -1583,11 +1699,25 @@ public abstract class C99HATKernelBuilder<T extends C99HATKernelBuilder<T>> exte
 
     protected abstract T varOpForVectors(CoreOp.VarOp varOp);
 
-    protected abstract T varOpInit(CoreOp.VarOp varOp);
+    protected T varOpInit(CoreOp.VarOp varOp) {
+        return suffix_t((ClassType) varOp.varValueType()).sp()
+                .assign(_ -> varName(varOp),
+                        _ -> recurseResultOrThrow(varOp.operands().getFirst()));
+    }
 
-    protected abstract T varOpLocalMemory(CoreOp.VarOp varOp);
+    protected T varOpLocalMemory(CoreOp.VarOp varOp) {
+        return HAT_LOCAL_MEM().sp().varOpPrivateMemory(varOp);
+    }
 
-    protected abstract T varOpPrivateMemory(CoreOp.VarOp varOp);
+    protected T varOpPrivateMemory(CoreOp.VarOp varOp) {
+        VarType resultType = varOp.resultType();
+        if (resultType.valueType() instanceof VarType varType) {
+            suffix_t((ClassType) varType.valueType());
+        } else if (resultType.valueType() instanceof ClassType classType) {
+            suffix_t(classType);
+        }
+        return sp().varName(varOp);
+    }
 
     protected abstract T varOpTile(CoreOp.VarOp varOp);
 
@@ -1600,7 +1730,5 @@ public abstract class C99HATKernelBuilder<T extends C99HATKernelBuilder<T>> exte
     protected abstract T hatTileAlignOperation(Invoke invoke);
 
     protected abstract String mapMathIntrinsic(String name);
-
-    protected abstract T hatWarpSize();
 
 }

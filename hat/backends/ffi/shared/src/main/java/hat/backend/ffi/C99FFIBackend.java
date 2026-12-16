@@ -28,36 +28,19 @@ package hat.backend.ffi;
 import hat.ComputeContext;
 import hat.Config;
 import hat.NDRange;
-import hat.annotations.Kernel;
-import hat.annotations.Preformatted;
-import hat.annotations.TypeDef;
 import hat.buffer.ArgArray;
 import hat.buffer.DispatchContext;
-import hat.callgraph.IfaceDataDag;
 import hat.callgraph.KernelCallGraph;
-import hat.callgraph.MethodCallDag;
 import hat.codebuilders.C99HATKernelBuilder;
-import hat.codebuilders.C99VecAndMatHandler;
-import hat.device.DeviceSchema;
-import hat.device.NonMappableIface;
-import hat.types.BF16;
-import hat.types.F16;
-import jdk.incubator.code.CodeTransformer;
-import optkl.ifacemapper.BoundSchema;
-import optkl.ifacemapper.Buffer;
 import optkl.ifacemapper.BufferState;
 import optkl.ifacemapper.BufferTracker;
 import optkl.ifacemapper.MappableIface;
-import optkl.ifacemapper.Schema;
 
 import java.lang.foreign.Arena;
 import java.lang.invoke.MethodHandles;
 import java.util.Arrays;
 import java.util.HashMap;
-import java.util.HashSet;
-import java.util.List;
 import java.util.Map;
-import java.util.Set;
 
 public abstract class C99FFIBackend extends FFIBackendDriver implements BufferTracker {
 
@@ -81,55 +64,7 @@ public abstract class C99FFIBackend extends FFIBackendDriver implements BufferTr
         }
 
         public void dispatch( NDRange ndRange, Object[] dispatchContextAndArgs) {
-            dispatchContext.gsy(1);
-            dispatchContext.gsz(1);
-            switch (ndRange.global()) {
-                case NDRange.Global1D global1D -> {
-                    dispatchContext.gsx(global1D.x());
-                    dispatchContext.dimensions(global1D.dimension());
-                }
-                case NDRange.Global2D global2D -> {
-                    dispatchContext.gsx(global2D.x());
-                    dispatchContext.gsy(global2D.y());
-                    dispatchContext.dimensions(global2D.dimension());
-                }
-                case NDRange.Global3D global3D -> {
-                    dispatchContext.gsx(global3D.x());
-                    dispatchContext.gsy(global3D.y());
-                    dispatchContext.gsz(global3D.z());
-                    dispatchContext.dimensions(global3D.dimension());
-                }
-                case null, default ->
-                        throw new IllegalArgumentException("Unknown global range " + ndRange.global().getClass());
-            }
-
-            if (ndRange.hasLocal()) {
-                dispatchContext.lsy(1);
-                dispatchContext.lsz(1);
-                switch (ndRange.local()) {
-                    case NDRange.Local1D local1D -> {
-                        dispatchContext.lsx(local1D.x());
-                        dispatchContext.dimensions(local1D.dimension());
-                    }
-                    case NDRange.Local2D local2D -> {
-                        dispatchContext.lsx(local2D.x());
-                        dispatchContext.lsy(local2D.y());
-                        dispatchContext.dimensions(local2D.dimension());
-                    }
-                    case NDRange.Local3D local3D -> {
-                        dispatchContext.lsx(local3D.x());
-                        dispatchContext.lsy(local3D.y());
-                        dispatchContext.lsz(local3D.z());
-                        dispatchContext.dimensions(local3D.dimension());
-                    }
-                    case null, default ->
-                            throw new IllegalArgumentException("Unknown global range " + ndRange.local().getClass());
-                }
-            } else {
-                dispatchContext.lsx(0);
-                dispatchContext.lsy(0);
-                dispatchContext.lsz(0);
-            }
+            DispatchContext.setGrid(dispatchContext, ndRange);
 
             // Set Tile
 
@@ -222,92 +157,7 @@ public abstract class C99FFIBackend extends FFIBackendDriver implements BufferTr
     }
 
     public <T extends C99HATKernelBuilder<T>> String createCode(KernelCallGraph kernelCallGraph, T builder, Object... args) {
-        builder.defines().types();
-
-        var preformattedAnnotation = kernelCallGraph.callDag.entryPoint.method().getAnnotation(Preformatted.class);
-        var visitedAlready = new HashSet<Schema.IfaceType>();
-        Arrays.stream(args)
-                .filter(arg -> arg instanceof Buffer)
-                .map(arg -> (Buffer) arg)
-                .forEach(ifaceBuffer -> {
-                    BoundSchema<?> boundSchema = MappableIface.getBoundSchema(ifaceBuffer);
-                    boundSchema.schema().rootIfaceType.visitUniqueTypes(t -> {
-                        if (visitedAlready.add(t)) { // true first time we see this type
-                            if (preformattedAnnotation == null) {
-                                builder.typedef(boundSchema, t);
-                            }
-                        }
-                    });
-                });
-
-
-        var kernelAnnotation = kernelCallGraph.callDag.entryPoint.method().getAnnotation(Kernel.class);
-        if (kernelAnnotation != null) {
-            // If we find a kernelAnnotation we can't trust the data in kernelCallGraph's state.
-            kernelCallGraph.setUsesAtomics(true);
-            kernelCallGraph.accessedFP16Classes.addAll(List.of(F16.class, BF16.class));
-            kernelCallGraph.setUsesBarrier(true);
-
-            var typedefAnnotation = kernelCallGraph.callDag.entryPoint.method().getAnnotation(TypeDef.class);
-            if (typedefAnnotation != null) {
-                builder.lineComment("Preformatted typedef body from @Typedef annotation");
-                builder.typedefStruct(typedefAnnotation.name(), _ -> builder.preformatted(typedefAnnotation.body())).semicolon().nl();
-            }
-            if (preformattedAnnotation != null) {
-                builder.lineComment("Preformatted text from @Preformatted annotation");
-                builder.preformatted(preformattedAnnotation.value());
-            }
-            builder.lineComment("Preformatted code body from @Kernel annotation");
-            builder.preformatted(kernelAnnotation.value());
-        } else {
-            Set<Class<?>> typeDefined = new HashSet<>();
-            typeDefined.add(F16.class);
-            typeDefined.add(BF16.class);
-            kernelCallGraph.accessedNonMappableIfaceClasses.stream()
-                    .filter(c->!typeDefined.contains(c))
-                    .map(c->(Class<NonMappableIface>) c) // why do we need to do this.
-                    .forEach(c -> {
-                        // We create a dag of iface references rooted at c
-                        var ifaceDataDag = new IfaceDataDag<NonMappableIface>(dag -> {
-                            var entryPoint = dag.getNode(c);
-                            dag.methodsWithIfaceReturnTypes(c).forEach(ifaceInfo ->
-                                 dag.addEdge(entryPoint, dag.getNode(ifaceInfo.clazz())) // this recurses with each added class
-                            );
-                        });
-                        // Now we can generate typedefs in rankOrder (so inner typedefs first)
-                        if (ifaceDataDag.isDag()) {
-                            ifaceDataDag.rankOrdered.stream()
-                                    .filter(ifaceInfo -> !typeDefined.contains(ifaceInfo.clazz()))
-                                    .forEach(ifaceInfo -> typeDefined.add(
-                                            DeviceSchema.getDeviceSchemaOrThrow(ifaceInfo.clazz()).typedef(builder).clazz()
-                                    )
-                            );
-                        } else  {
-                            typeDefined.add(DeviceSchema.getDeviceSchemaOrThrow(c).typedef(builder).clazz());
-                        }
-                    });
-
-            // This is a slight hack for Shader support.
-            if (!kernelCallGraph.accessedVecClasses.isEmpty()) {
-                C99VecAndMatHandler.createVecFunctions(builder);
-            }
-
-            kernelCallGraph.callDag.rankOrdered.stream()
-                    .filter(m -> m instanceof MethodCallDag.OtherMethodCall)
-                    .forEach(m -> builder.nl().kernelMethod( m.funcOp()).nl());
-
-            builder.nl().kernelEntrypoint().nl();
-
-            if (config().showKernelModel()) {
-                IO.println("Non Lowered");
-                IO.println(kernelCallGraph.callDag.entryPoint.funcOp().toText());
-            }
-            if (config().showLoweredKernelModel()) {
-                IO.println("Lowered");
-                IO.println(kernelCallGraph.callDag.entryPoint.funcOp().transform(CodeTransformer.LOWERING_TRANSFORMER).toText());
-            }
-        }
-        return builder.toString();
+        return builder.build(config(), args);
     }
 
     @Override

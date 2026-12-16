@@ -27,6 +27,7 @@ package hat.backend.ffi;
 import hat.buffer.F16Array;
 import hat.callgraph.KernelCallGraph;
 import hat.codebuilders.C99HATKernelBuilder;
+import hat.codebuilders.HATOpDispatcher.TileOpDispatcher;
 import hat.codetypes.TileType;
 import hat.dialect.ArithMathOps;
 import hat.dialect.BinaryOpEnum;
@@ -57,7 +58,8 @@ import java.util.stream.Stream;
 import static hat.phases.HATPhaseUtils.isMathLib;
 import static optkl.IfaceValue.Vector.getVectorShape;
 
-public class OpenCLHATKernelBuilder extends C99HATKernelBuilder<OpenCLHATKernelBuilder> {
+public class OpenCLHATKernelBuilder extends C99HATKernelBuilder<OpenCLHATKernelBuilder>
+        implements TileOpDispatcher<OpenCLHATKernelBuilder> {
 
     @FunctionalInterface
     private interface CodeGenAction {
@@ -655,38 +657,8 @@ public class OpenCLHATKernelBuilder extends C99HATKernelBuilder<OpenCLHATKernelB
     }
 
     @Override
-    protected OpenCLHATKernelBuilder varOpInit(CoreOp.VarOp varOp) {
-        suffix_t((ClassType) varOp.varValueType()).sp()
-                .assign(_ -> id(varOp.varName()),
-                        _ -> recurse(OpHelper.asResultOrThrow(varOp.operands().getFirst()).op()));
-        return self();
-    }
-
-    @Override
-    protected OpenCLHATKernelBuilder varOpLocalMemory(CoreOp.VarOp varOp) {
-        HAT_LOCAL_MEM().sp();
-        return varOpPrivateMemory(varOp);
-    }
-
-    @Override
-    protected OpenCLHATKernelBuilder varOpPrivateMemory(CoreOp.VarOp varOp) {
-        VarType resultType = varOp.resultType();
-        if (resultType.valueType() instanceof VarType varType) {
-            suffix_t((ClassType) varType.valueType());
-        } else if (resultType.valueType() instanceof ClassType classType) {
-            suffix_t(classType);
-        }
-        return sp().varName(varOp);
-    }
-
-    @Override
     protected OpenCLHATKernelBuilder varOpTile(CoreOp.VarOp varOp) {
         throw new UnsupportedOperationException("VarOp for Tiles is not supported for the OpenCL backend");
-    }
-
-    @Override
-    protected OpenCLHATKernelBuilder hatWarpSize() {
-        return id("HAT_WRS");
     }
 
     private OpenCLHATKernelBuilder generateHatTensorCreate(List<Integer> shape, Object klass, String varTensorName, Value v, int ordering) {

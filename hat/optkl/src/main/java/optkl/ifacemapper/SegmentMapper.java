@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2024, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2024, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -34,6 +34,7 @@ import java.lang.foreign.Arena;
 import java.lang.foreign.GroupLayout;
 import java.lang.foreign.MemoryLayout;
 import java.lang.foreign.MemorySegment;
+import java.lang.foreign.SegmentAllocator;
 import java.lang.foreign.SequenceLayout;
 import java.lang.foreign.StructLayout;
 import java.lang.foreign.ValueLayout;
@@ -348,19 +349,24 @@ public interface SegmentMapper<T>  extends ArenaAndLookupCarrier {
      */
 
     default T allocate(BoundSchema<?> boundSchema) {
+        return allocate(boundSchema, arena());
+    }
+
+    /**
+     * Allocates a mapped buffer and initializes its metadata using the provided storage allocator.
+     */
+    default T allocate(BoundSchema<?> boundSchema, SegmentAllocator allocator) {
         if (boundSchema == null) {
             throw new IllegalStateException("No bound Schema provided");
         }
-        //System.out.println("Alloc 16 byte aligned layout + 16 bytes padded to next 16 bytes "+byteSize+"=>"+extendedByteSizePaddedTo16Bytes);
-        var segment = arena().allocate(BufferState.getLayoutSizeAfterPadding(layout()) + BufferState.byteSize(), BufferState.alignment);
-        new BufferState(segment, BufferState.getLayoutSizeAfterPadding(layout()))
+        long paddedSize = BufferState.getLayoutSizeAfterPadding(layout());
+        var segment = allocator.allocate(paddedSize + BufferState.byteSize(), BufferState.alignment);
+        new BufferState(segment, paddedSize)
                 .setMagic()
                 .setPtr(segment)
                 .setLength(layout().byteSize())
                 .setState(BufferState.NEW_STATE);
-               // .assignBits(BufferState.BIT_HOST_NEW| BufferState.BIT_HOST_DIRTY);
-        T returnValue=  get(segment, layout(), boundSchema);
-        return returnValue;
+        return get(segment, layout(), boundSchema);
     }
 
     /**

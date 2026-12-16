@@ -75,78 +75,6 @@ public interface HATOpDispatcher<T extends ScopeAwareJavaOrC99StyleCodeBuilder<T
 
     T hatPtrLengthOp(HATPtrLengthOp hatPtrLengthOp);
 
-    T tileConstantOp(ConstantOp constantOp);
-
-    T tileIdOp(TilePidOp tileIdOp);
-
-    T tileLoadOp(LoadOp tileLoadOp);
-
-    T tileAddOp(AddOp tileAddOp);
-
-    T tileStoreOp(StoreOp tileStoreOp);
-
-    T tileNumOp(TileNumOp tileNumOp);
-
-    T tileFullOp(TileFullOp tileFullOp);
-
-    T tileShapeOp(TileShapeOp tileShapeOp);
-
-    T tileSumOp(TileSumOp tileSumOp);
-
-    T tileIndexOp(TileIndexOp tileIndexOp);
-
-    T tileTransposeOp(TransposeOp tileTransposeOp);
-
-    T tileZerosOp(TileZerosOp tileZerosOp);
-
-    T tileMMAOp(MMAOp tileMMAOp);
-
-    T cDivOp(CDivOp cDivOp);
-
-    T minOp(MinimumOp minOp);
-
-    T tileIrangeOp(TileIrangeOp tileIrangeOp);
-
-    T reshapeOp(ReshapeOp reshapeOp);
-
-    T permuteOp(PermuteOp permuteOp);
-
-    T tileDimOp(TileDimMapOp tileDimOp);
-
-    T tileArangeOp(TileArangeOp tileArangeOp);
-
-    T tileConvOp(TileConvOp tileConvOp);
-
-    T tileOnesOp(TileOnesOp tileOnesOp);
-
-    T tileGatherOp(GatherOp gatherOp);
-
-    T tileScatterOp(ScatterOp scatterOp);
-
-    T tileOffsetOp(OffsetOp offsetOp);
-
-    T tileIndicesOp(TileIndicesOp indicesOp);
-
-    T asTypeOp(AsTypeOp asTypeOp);
-
-    T tileNumBlockOp(TileNumBlockOp tileNumBlockOp);
-
-    T lessThanOp(LessThanOp lessThanOp);
-
-    T greaterThanOp(GreaterThanOp greaterThanOp);
-
-    T andOp(AndOp andOp);
-
-    T orOp(OrOp orOp);
-
-    T maxOp(MaxOp maxOp);
-
-    T minOp(MinOp minOp);
-
-    T maximumOp(MaximumOp maximumOp);
-
-    T tileAxesOp(TileAxesOp tileAxesOp);
-
     @Override
     default T recurse(Op op) {
         if (op instanceof HATOp hatOp) {
@@ -156,53 +84,126 @@ public interface HATOpDispatcher<T extends ScopeAwareJavaOrC99StyleCodeBuilder<T
                 case HATPtrLengthOp hatPtrLengthOp -> hatPtrLengthOp(hatPtrLengthOp);
                 default -> throw new IllegalStateException("handle nesting of hat op " + op);
             }
-        } else if (op instanceof ArithMathOp arithMathOps) {
-            switch (arithMathOps) {
-                case ConstantOp constantOp -> tileConstantOp(constantOp);
-                case AddOp addOp -> tileAddOp(addOp);
-                case TransposeOp tileTransposeOp -> tileTransposeOp(tileTransposeOp);
-                case MMAOp  tileMMAOp -> tileMMAOp(tileMMAOp);
-                case CDivOp cDivOp -> cDivOp(cDivOp);
-                case MinimumOp minOp -> minOp(minOp);
-                case ReshapeOp reshapeOp -> reshapeOp(reshapeOp);
-                case PermuteOp permuteOp -> permuteOp(permuteOp);
-                case LessThanOp lessThanOp -> lessThanOp(lessThanOp);
-                case GreaterThanOp greaterThanOp -> greaterThanOp(greaterThanOp);
-                case AndOp andOp -> andOp(andOp);
-                case OrOp orOp -> orOp(orOp);
-                case MaxOp maxOp -> maxOp(maxOp);
-                case MinOp minOp -> minOp(minOp);
-                case MaximumOp maximumOp -> maximumOp(maximumOp);
-                default -> throw new IllegalStateException("handle nesting of Tile AritmeticMath op " + op);
+        } else if (op instanceof ArithMathOp || op instanceof TOp) {
+            if (!(this instanceof TileOpDispatcher<?> dispatcher)) {
+                throw new UnsupportedOperationException("Tile operation is unsupported: " + op.getClass().getSimpleName());
             }
-        } else if (op instanceof TOp tileOps) {
-            switch (tileOps) {
-                case TilePidOp idOp -> tileIdOp(idOp);
-                case LoadOp loadOp -> tileLoadOp(loadOp);
-                case StoreOp storeOp -> tileStoreOp(storeOp);
-                case TileNumOp tileNumOp -> tileNumOp(tileNumOp);
-                case TileFullOp tileFullOp -> tileFullOp(tileFullOp);
-                case TileShapeOp tileShapeOp -> tileShapeOp(tileShapeOp);
-                case TileSumOp tileSumOp -> tileSumOp(tileSumOp);
-                case TileIndexOp tileIndexOp -> tileIndexOp(tileIndexOp);
-                case TileZerosOp tileZerosOp -> tileZerosOp(tileZerosOp);
-                case TileOnesOp tileOnesOp -> tileOnesOp(tileOnesOp);
-                case TileIrangeOp tileIrangeOp -> tileIrangeOp(tileIrangeOp);
-                case TileDimMapOp tileDimOp -> tileDimOp(tileDimOp);
-                case TileArangeOp tileArangeOp -> tileArangeOp(tileArangeOp);
-                case TileConvOp tileConvOp -> tileConvOp(tileConvOp);
-                case GatherOp gatherOp -> tileGatherOp(gatherOp);
-                case ScatterOp scatterOp -> tileScatterOp(scatterOp);
-                case OffsetOp offsetOp -> tileOffsetOp(offsetOp);
-                case TileIndicesOp indicesOp -> tileIndicesOp(indicesOp);
-                case AsTypeOp asTypeOp -> asTypeOp(asTypeOp);
-                case TileNumBlockOp tileNumBlockOp -> tileNumBlockOp(tileNumBlockOp);
-                case TileAxesOp tileAxesOp -> tileAxesOp(tileAxesOp);
-                default -> throw new IllegalStateException("handle nesting of Tile TileOps.TOp " + op);
+            switch (op) {
+                case ConstantOp constantOp -> dispatcher.tileConstantOp(constantOp);
+                case AddOp addOp -> dispatcher.tileAddOp(addOp);
+                case TransposeOp tileTransposeOp -> dispatcher.tileTransposeOp(tileTransposeOp);
+                case MMAOp  tileMMAOp -> dispatcher.tileMMAOp(tileMMAOp);
+                case CDivOp cDivOp -> dispatcher.cDivOp(cDivOp);
+                case MinimumOp minOp -> dispatcher.minOp(minOp);
+                case ReshapeOp reshapeOp -> dispatcher.reshapeOp(reshapeOp);
+                case PermuteOp permuteOp -> dispatcher.permuteOp(permuteOp);
+                case LessThanOp lessThanOp -> dispatcher.lessThanOp(lessThanOp);
+                case GreaterThanOp greaterThanOp -> dispatcher.greaterThanOp(greaterThanOp);
+                case AndOp andOp -> dispatcher.andOp(andOp);
+                case OrOp orOp -> dispatcher.orOp(orOp);
+                case MaxOp maxOp -> dispatcher.maxOp(maxOp);
+                case MinOp minOp -> dispatcher.minOp(minOp);
+                case MaximumOp maximumOp -> dispatcher.maximumOp(maximumOp);
+                case TilePidOp idOp -> dispatcher.tileIdOp(idOp);
+                case LoadOp loadOp -> dispatcher.tileLoadOp(loadOp);
+                case StoreOp storeOp -> dispatcher.tileStoreOp(storeOp);
+                case TileNumOp tileNumOp -> dispatcher.tileNumOp(tileNumOp);
+                case TileFullOp tileFullOp -> dispatcher.tileFullOp(tileFullOp);
+                case TileShapeOp tileShapeOp -> dispatcher.tileShapeOp(tileShapeOp);
+                case TileSumOp tileSumOp -> dispatcher.tileSumOp(tileSumOp);
+                case TileIndexOp tileIndexOp -> dispatcher.tileIndexOp(tileIndexOp);
+                case TileZerosOp tileZerosOp -> dispatcher.tileZerosOp(tileZerosOp);
+                case TileOnesOp tileOnesOp -> dispatcher.tileOnesOp(tileOnesOp);
+                case TileIrangeOp tileIrangeOp -> dispatcher.tileIrangeOp(tileIrangeOp);
+                case TileDimMapOp tileDimOp -> dispatcher.tileDimOp(tileDimOp);
+                case TileArangeOp tileArangeOp -> dispatcher.tileArangeOp(tileArangeOp);
+                case TileConvOp tileConvOp -> dispatcher.tileConvOp(tileConvOp);
+                case GatherOp gatherOp -> dispatcher.tileGatherOp(gatherOp);
+                case ScatterOp scatterOp -> dispatcher.tileScatterOp(scatterOp);
+                case OffsetOp offsetOp -> dispatcher.tileOffsetOp(offsetOp);
+                case TileIndicesOp indicesOp -> dispatcher.tileIndicesOp(indicesOp);
+                case AsTypeOp asTypeOp -> dispatcher.asTypeOp(asTypeOp);
+                case TileNumBlockOp tileNumBlockOp -> dispatcher.tileNumBlockOp(tileNumBlockOp);
+                case TileAxesOp tileAxesOp -> dispatcher.tileAxesOp(tileAxesOp);
+                default -> throw new IllegalStateException("Unhandled tile operation " + op);
             }
         } else {
             BabylonOpDispatcher.super.recurse(op);
         }
         return (T) this;
+    }
+
+    interface TileOpDispatcher<T> {
+        T tileConstantOp(ConstantOp constantOp);
+
+        T tileIdOp(TilePidOp tileIdOp);
+
+        T tileLoadOp(LoadOp tileLoadOp);
+
+        T tileAddOp(AddOp tileAddOp);
+
+        T tileStoreOp(StoreOp tileStoreOp);
+
+        T tileNumOp(TileNumOp tileNumOp);
+
+        T tileFullOp(TileFullOp tileFullOp);
+
+        T tileShapeOp(TileShapeOp tileShapeOp);
+
+        T tileSumOp(TileSumOp tileSumOp);
+
+        T tileIndexOp(TileIndexOp tileIndexOp);
+
+        T tileTransposeOp(TransposeOp tileTransposeOp);
+
+        T tileZerosOp(TileZerosOp tileZerosOp);
+
+        T tileMMAOp(MMAOp tileMMAOp);
+
+        T cDivOp(CDivOp cDivOp);
+
+        T minOp(MinimumOp minOp);
+
+        T tileIrangeOp(TileIrangeOp tileIrangeOp);
+
+        T reshapeOp(ReshapeOp reshapeOp);
+
+        T permuteOp(PermuteOp permuteOp);
+
+        T tileDimOp(TileDimMapOp tileDimOp);
+
+        T tileArangeOp(TileArangeOp tileArangeOp);
+
+        T tileConvOp(TileConvOp tileConvOp);
+
+        T tileOnesOp(TileOnesOp tileOnesOp);
+
+        T tileGatherOp(GatherOp gatherOp);
+
+        T tileScatterOp(ScatterOp scatterOp);
+
+        T tileOffsetOp(OffsetOp offsetOp);
+
+        T tileIndicesOp(TileIndicesOp indicesOp);
+
+        T asTypeOp(AsTypeOp asTypeOp);
+
+        T tileNumBlockOp(TileNumBlockOp tileNumBlockOp);
+
+        T lessThanOp(LessThanOp lessThanOp);
+
+        T greaterThanOp(GreaterThanOp greaterThanOp);
+
+        T andOp(AndOp andOp);
+
+        T orOp(OrOp orOp);
+
+        T maxOp(MaxOp maxOp);
+
+        T minOp(MinOp minOp);
+
+        T maximumOp(MaximumOp maximumOp);
+
+        T tileAxesOp(TileAxesOp tileAxesOp);
     }
 }

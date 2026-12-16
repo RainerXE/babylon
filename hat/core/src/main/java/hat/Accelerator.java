@@ -33,6 +33,7 @@ import optkl.ifacemapper.BufferTracker;
 import optkl.ifacemapper.MappableIface;
 
 import java.lang.foreign.Arena;
+import java.lang.foreign.MemorySegment;
 import java.lang.invoke.MethodHandles;
 import java.lang.reflect.Method;
 
@@ -145,6 +146,11 @@ public class Accelerator implements ArenaAndLookupCarrier,  BufferTracker {
     @Override
     public Arena arena() {
         return backend.arena();
+    }
+
+    @Override
+    public MemorySegment allocateBuffer(Class<?> bufferType, long byteSize, long byteAlignment) {
+        return backend.allocateBuffer(bufferType, byteSize, byteAlignment);
     }
 
     /**

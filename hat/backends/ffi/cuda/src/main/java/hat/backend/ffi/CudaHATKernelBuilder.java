@@ -31,6 +31,7 @@ import hat.buffer.TensorF16;
 import hat.buffer.TensorF32;
 import hat.callgraph.KernelCallGraph;
 import hat.codebuilders.C99HATKernelBuilder;
+import hat.codebuilders.HATOpDispatcher.TileOpDispatcher;
 import hat.codetypes.ConstantType;
 import hat.codetypes.PtrType;
 import hat.codetypes.TileType;
@@ -95,7 +96,8 @@ import static jdk.incubator.code.dialect.core.CoreOp.VarOp;
 import static optkl.IfaceValue.Vector.getVectorShape;
 import static optkl.OpHelper.Invoke.invoke;
 
-public class CudaHATKernelBuilder extends C99HATKernelBuilder<CudaHATKernelBuilder> {
+public class CudaHATKernelBuilder extends C99HATKernelBuilder<CudaHATKernelBuilder>
+        implements TileOpDispatcher<CudaHATKernelBuilder> {
 
     // Mapping between API function names and CUDA intrinsics for the math operations
     protected static final Map<String, String> MATH_FUNCTIONS = new HashMap<>();
@@ -229,11 +231,6 @@ public class CudaHATKernelBuilder extends C99HATKernelBuilder<CudaHATKernelBuild
 
     private CudaHATKernelBuilder half() {
         return type("half");
-    }
-
-    @Override
-    protected CudaHATKernelBuilder hatWarpSize() {
-        return id("HAT_WRS");
     }
 
     @Override
@@ -863,29 +860,6 @@ public class CudaHATKernelBuilder extends C99HATKernelBuilder<CudaHATKernelBuild
             return recurseResultOrThrow(operand);
         }
         return self();
-    }
-
-    @Override
-    protected CudaHATKernelBuilder varOpInit(CoreOp.VarOp varOp) {
-        return suffix_t((ClassType) varOp.varValueType()).sp()
-                .assign(_ -> id(varOp.varName()),
-                        _ -> recurse(OpHelper.asResultOrThrow(varOp.operands().getFirst()).op()));
-    }
-
-    @Override
-    protected CudaHATKernelBuilder varOpLocalMemory(CoreOp.VarOp varOp) {
-        return HAT_LOCAL_MEM().sp().varOpPrivateMemory(varOp);
-    }
-
-    @Override
-    protected CudaHATKernelBuilder varOpPrivateMemory(CoreOp.VarOp varOp) {
-        VarType resultType = varOp.resultType();
-        if (resultType.valueType() instanceof VarType varType) {
-            suffix_t((ClassType) varType.valueType());
-        } else if (resultType.valueType() instanceof ClassType classType) {
-            suffix_t(classType);
-        }
-        return sp().varName(varOp);
     }
 
     @Override

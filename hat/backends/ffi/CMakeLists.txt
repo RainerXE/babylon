@@ -31,3 +31,8 @@ if ("${CUDA_BACKEND}EMPTY" STREQUAL "EMPTY")
     message("CUDA_BACKEND=${CUDA_BACKEND}")
 endif()
 add_subdirectory(cuda)
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+    include(CTest)
+    add_subdirectory(metal)
+endif()

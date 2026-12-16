@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2025, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -26,9 +26,19 @@ package optkl.util.carriers;
 
 
 import java.lang.foreign.Arena;
+import java.lang.foreign.MemorySegment;
 import java.lang.invoke.MethodHandles;
 
 public interface ArenaAndLookupCarrier extends ArenaCarrier,LookupCarrier {
+    /**
+     * Allocates zero-initialized storage for a mapped buffer of the given interface type.
+     * The requested size includes its metadata footer. An implementation may manage the
+     * storage through the returned segment's scope independently of this carrier's arena.
+     */
+    default MemorySegment allocateBuffer(Class<?> bufferType, long byteSize, long byteAlignment) {
+        return arena().allocate(byteSize, byteAlignment);
+    }
+
     static ArenaAndLookupCarrier of(MethodHandles.Lookup lookup, Arena arena){
         record carrier(MethodHandles.Lookup lookup, Arena arena) implements ArenaAndLookupCarrier{}
         return new carrier(lookup,arena);

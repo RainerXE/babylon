@@ -24,6 +24,7 @@
  */
 package hat.buffer;
 
+import hat.NDRange;
 import jdk.incubator.code.Reflect;
 import optkl.ifacemapper.BoundSchema;
 import optkl.ifacemapper.Buffer;
@@ -101,6 +102,58 @@ public interface DispatchContext extends Buffer {
     void wsy(int wsy);
     int wsz();
     void wsz(int wsz);
+
+    static void setGrid(DispatchContext dispatchContext, NDRange ndRange) {
+        dispatchContext.gsy(1);
+        dispatchContext.gsz(1);
+        switch (ndRange.global()) {
+            case NDRange.Global1D global1D -> {
+                dispatchContext.gsx(global1D.x());
+                dispatchContext.dimensions(global1D.dimension());
+            }
+            case NDRange.Global2D global2D -> {
+                dispatchContext.gsx(global2D.x());
+                dispatchContext.gsy(global2D.y());
+                dispatchContext.dimensions(global2D.dimension());
+            }
+            case NDRange.Global3D global3D -> {
+                dispatchContext.gsx(global3D.x());
+                dispatchContext.gsy(global3D.y());
+                dispatchContext.gsz(global3D.z());
+                dispatchContext.dimensions(global3D.dimension());
+            }
+            case null, default ->
+                    throw new IllegalArgumentException("Unknown global range " + ndRange.global().getClass());
+        }
+
+        if (ndRange.hasLocal()) {
+            dispatchContext.lsy(1);
+            dispatchContext.lsz(1);
+            switch (ndRange.local()) {
+                case NDRange.Local1D local1D -> {
+                    dispatchContext.lsx(local1D.x());
+                    dispatchContext.dimensions(local1D.dimension());
+                }
+                case NDRange.Local2D local2D -> {
+                    dispatchContext.lsx(local2D.x());
+                    dispatchContext.lsy(local2D.y());
+                    dispatchContext.dimensions(local2D.dimension());
+                }
+                case NDRange.Local3D local3D -> {
+                    dispatchContext.lsx(local3D.x());
+                    dispatchContext.lsy(local3D.y());
+                    dispatchContext.lsz(local3D.z());
+                    dispatchContext.dimensions(local3D.dimension());
+                }
+                case null, default ->
+                        throw new IllegalArgumentException("Unknown global range " + ndRange.local().getClass());
+            }
+        } else {
+            dispatchContext.lsx(0);
+            dispatchContext.lsy(0);
+            dispatchContext.lsz(0);
+        }
+    }
 
     static DispatchContext createDefaultContext(ArenaAndLookupCarrier cc) {
         DispatchContext dispatchContext = BoundSchema.of(cc ,schema).allocate();

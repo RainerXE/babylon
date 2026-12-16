@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2024, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2024, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -267,7 +267,8 @@ public class BoundSchema<T extends MappableIface> {
 
     public T allocate() {
         var segmentMapper = SegmentMapper.of(arenaAndLookupCarrier.arena(), arenaAndLookupCarrier.lookup(), schema.iface, groupLayout, this);
-        T instance = segmentMapper.allocate(this);
+        T instance = segmentMapper.allocate(this,
+                (bytes, alignment) -> arenaAndLookupCarrier.allocateBuffer(schema.iface, bytes, alignment));
         MemorySegment memorySegment = MappableIface.getMemorySegment(instance);
         int[] count = new int[]{0};
 
