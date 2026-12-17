@@ -865,7 +865,7 @@ public class Main {
         IO.println("[INFO] NDRangeConfiguration: " + configuration.toName());
 
         if (configuration == Configuration.ALG_2DSIMDGROUP_FP16 || configuration == Configuration.ALG_2DSIMDGROUP_BF16) {
-            SimdGroupMatMul.run(options, configuration.toName(), configuration == Configuration.ALG_2DSIMDGROUP_BF16);
+            SimdGroupMatMul.run(options, configuration.toName(), configuration == Configuration.ALG_2DSIMDGROUP_BF16, args);
             return;
         }
 

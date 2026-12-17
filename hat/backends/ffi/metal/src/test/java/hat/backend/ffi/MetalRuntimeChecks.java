@@ -46,7 +46,8 @@ public class MetalRuntimeChecks {
             if (!kernel.scope().isAlive()) {
                 throw new AssertionError("The kernel handle closed before the runtime arena");
             }
-            expectFailure(() -> runtime.dispatch(kernel, MemorySegment.NULL), "Metal dispatch");
+            expectFailure(() -> runtime.dispatch(kernel, MemorySegment.NULL, 1), "Metal dispatch");
+            expectFailure(() -> runtime.dispatch(kernel, MemorySegment.NULL, 0), "repeat count must be positive");
         }
         if (kernel.scope().isAlive()) {
             throw new AssertionError("Closing the runtime arena left the kernel handle accessible");

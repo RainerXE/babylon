@@ -49,6 +49,9 @@ void hat_metal_release_kernel(MetalKernel *kernel);
 // Dispatches synchronously using the shared HAT argument and buffer layouts.
 bool hat_metal_dispatch(MetalKernel *kernel, const ArgArray_s *args);
 
+// Reuses the same bindings in a serial command buffer and waits for the entire batch.
+bool hat_metal_dispatch_repeated(MetalKernel *kernel, const ArgArray_s *args, int repetitions);
+
 // The returned diagnostic is valid until the next operation on the calling thread.
 const char *hat_metal_last_error();
 

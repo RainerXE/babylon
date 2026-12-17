@@ -61,6 +61,48 @@ public class TestArrays {
     }
 
     @Reflect
+    private static void advance(S32Array array) {
+        int index = GIX();
+        array.array(index, array.array(index) * 2 + 3);
+    }
+
+    @Reflect
+    private static void repeatAdvance(ComputeContext cc, S32Array array, int repetitions) {
+        cc.dispatchKernel(NDRange.of1D(64, 16), repetitions, () -> advance(array));
+    }
+
+    @HatTest
+    @Reflect
+    public static void testRepeatedDispatch() {
+        var accelerator = new Accelerator(MethodHandles.lookup(), Backend.FIRST);
+        var array = S32Array.create(accelerator, 65);
+        array.fill(i -> i);
+        int total = 0;
+        for (int repetitions : new int[]{1, 8, 2}) {
+            accelerator.compute(cc -> repeatAdvance(cc, array, repetitions));
+            total += repetitions;
+            for (int i = 0; i < 64; i++) {
+                HATAsserts.assertEquals(((i + 3) << total) - 3, array.array(i));
+            }
+            HATAsserts.assertEquals(64, array.array(64));
+        }
+
+        for (int repetitions : new int[]{0, -1}) {
+            try {
+                accelerator.compute(cc -> repeatAdvance(cc, array, repetitions));
+                throw new AssertionError("Accepted a non-positive repeat count");
+            } catch (RuntimeException error) {
+                Throwable cause = error;
+                while (cause.getCause() != null) {
+                    cause = cause.getCause();
+                }
+                HATAsserts.assertTrue(cause instanceof IllegalArgumentException);
+            }
+            HATAsserts.assertEquals((3 << total) - 3, array.array(0));
+        }
+    }
+
+    @Reflect
     public static void vectorAddition( S32Array arrayA, S32Array arrayB, S32Array arrayC) {
         if (GIX() < GSX()) {
             int valueA = arrayA.array(GIX());

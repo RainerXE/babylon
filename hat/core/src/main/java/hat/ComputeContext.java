@@ -215,7 +215,7 @@ public class ComputeContext implements ArenaAndLookupCarrier, BufferTracker {
             this.kernelType = kernelType;
         }
 
-        private void dispatch(Map<Op.Location, Map<SpecializationKey, KernelCallSite>> kernelCallSiteCache, MethodHandles.Lookup lookup, ComputeCallGraph computeCallGraph, Accelerator accelerator, NDRange ndRange) {
+        private void dispatch(Map<Op.Location, Map<SpecializationKey, KernelCallSite>> kernelCallSiteCache, MethodHandles.Lookup lookup, ComputeCallGraph computeCallGraph, Accelerator accelerator, NDRange ndRange, int repetitions) {
             Quoted<JavaOp.LambdaOp> quoted = Op.ofLambda(kernelType).orElseThrow();
             JavaOp.LambdaOp lambdaOp = quoted.op();
             var location = quoted.op().location();
@@ -263,7 +263,12 @@ public class ComputeContext implements ArenaAndLookupCarrier, BufferTracker {
             dispatchContextAndArgs[0] = kernelCallSite.dispatchContext;
             System.arraycopy(kernelCallSite.capturedArgs(), 0, dispatchContextAndArgs, 1, kernelCallSite.capturedArgs().length);
             if (kernelType instanceof Kernel) {
-                accelerator.backend.dispatchKernel(kernelCallSite.kernelCallGraph(), ndRange, dispatchContextAndArgs);
+                if (repetitions == 1) {
+                    accelerator.backend.dispatchKernel(kernelCallSite.kernelCallGraph(), ndRange, dispatchContextAndArgs);
+                } else {
+                    accelerator.backend.dispatchKernelRepeated(kernelCallSite.kernelCallGraph(), ndRange,
+                            dispatchContextAndArgs, repetitions);
+                }
             } else if (kernelType instanceof TileKernel) {
                 accelerator.backend.dispatchTile(kernelCallSite.kernelCallGraph(), ndRange, dispatchContextAndArgs);
             } else {
@@ -279,8 +284,25 @@ public class ComputeContext implements ArenaAndLookupCarrier, BufferTracker {
      So we cache the callsite against the location from the lambdaop.
      */
     public void dispatchKernel(NDRange ndRange, Kernel kernel) {
+        dispatchKernel(ndRange, 1, kernel);
+    }
+
+    /**
+     * Dispatches a kernel the specified number of times in order, with the same range and arguments.
+     * A backend may submit the launches together. Host access follows the usual backend buffer
+     * synchronization rules after the final launch.
+     *
+     * @param ndRange the range of each dispatch
+     * @param repetitions the number of dispatches
+     * @param kernel the kernel to run
+     * @throws IllegalArgumentException if the number of dispatches is less than one
+     */
+    public void dispatchKernel(NDRange ndRange, int repetitions, Kernel kernel) {
+        if (repetitions <= 0) {
+            throw new IllegalArgumentException("Kernel repeat count must be positive");
+        }
         Dispatcher dispatcher = new Dispatcher(kernel);
-        dispatcher.dispatch(kernelCallSiteCache, lookup(), computeCallGraph, accelerator, ndRange);
+        dispatcher.dispatch(kernelCallSiteCache, lookup(), computeCallGraph, accelerator, ndRange, repetitions);
     }
 
     /**
@@ -291,7 +313,7 @@ public class ComputeContext implements ArenaAndLookupCarrier, BufferTracker {
      */
     public void dispatchTile(NDRange ndRange, TileKernel tileKernel) {
         Dispatcher dispatcher = new Dispatcher(tileKernel);
-        dispatcher.dispatch(kernelCallSiteCache, lookup(), computeCallGraph, accelerator, ndRange);
+        dispatcher.dispatch(kernelCallSiteCache, lookup(), computeCallGraph, accelerator, ndRange, 1);
     }
 
     @Override

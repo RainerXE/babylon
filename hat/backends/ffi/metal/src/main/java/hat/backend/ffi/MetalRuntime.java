@@ -33,6 +33,7 @@ import java.lang.invoke.MethodHandle;
 
 import static java.lang.foreign.ValueLayout.ADDRESS;
 import static java.lang.foreign.ValueLayout.JAVA_BOOLEAN;
+import static java.lang.foreign.ValueLayout.JAVA_INT;
 import static java.lang.foreign.ValueLayout.JAVA_LONG;
 
 final class MetalRuntime {
@@ -54,7 +55,8 @@ final class MetalRuntime {
             FunctionDescriptor.of(JAVA_BOOLEAN, ADDRESS, JAVA_LONG));
     private static final MethodHandle COMPILE = bind("compile", FunctionDescriptor.of(ADDRESS, ADDRESS, ADDRESS, ADDRESS));
     private static final MethodHandle RELEASE_KERNEL = bind("release_kernel", FunctionDescriptor.ofVoid(ADDRESS));
-    private static final MethodHandle DISPATCH = bind("dispatch", FunctionDescriptor.of(JAVA_BOOLEAN, ADDRESS, ADDRESS));
+    private static final MethodHandle DISPATCH = bind("dispatch_repeated",
+            FunctionDescriptor.of(JAVA_BOOLEAN, ADDRESS, ADDRESS, JAVA_INT));
     private static final MethodHandle LAST_ERROR = bind("last_error", FunctionDescriptor.of(ADDRESS));
 
     private final Arena lifetime;
@@ -130,9 +132,9 @@ final class MetalRuntime {
         }
     }
 
-    void dispatch(MemorySegment kernel, MemorySegment arguments) {
+    void dispatch(MemorySegment kernel, MemorySegment arguments, int repetitions) {
         try {
-            if (!(boolean) DISPATCH.invokeExact(kernel, arguments)) {
+            if (!(boolean) DISPATCH.invokeExact(kernel, arguments, repetitions)) {
                 throw failure();
             }
         } catch (RuntimeException | Error e) {

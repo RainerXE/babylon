@@ -403,8 +403,16 @@ void hat_metal_release_kernel(MetalKernel *kernel) {
 }
 
 bool hat_metal_dispatch(MetalKernel *kernel, const ArgArray_s *args) {
+    return hat_metal_dispatch_repeated(kernel, args, 1);
+}
+
+bool hat_metal_dispatch_repeated(MetalKernel *kernel, const ArgArray_s *args, int repetitions) {
     @autoreleasepool {
         last_error[0] = '\0';
+        if (repetitions <= 0) {
+            set_error("Metal dispatch", "repeat count must be positive");
+            return false;
+        }
         if (kernel == nullptr || args == nullptr || args->argc == 0 ||
             args->argc > MaxBufferBindings + 1) {
             set_error("Metal dispatch", "invalid kernel or argument count");
@@ -432,7 +440,7 @@ bool hat_metal_dispatch(MetalKernel *kernel, const ArgArray_s *args) {
         bool use_completion_event = reusable != nullptr;
 
         id<MTLCommandBuffer> command = [dispatch.queue commandBuffer];
-        id<MTLComputeCommandEncoder> encoder = [command computeCommandEncoder];
+        id<MTLComputeCommandEncoder> encoder = [command computeCommandEncoderWithDispatchType:MTLDispatchTypeSerial];
         if (encoder == nil) {
             set_error("Metal dispatch", "could not create a compute command encoder");
             return false;
@@ -463,7 +471,10 @@ bool hat_metal_dispatch(MetalKernel *kernel, const ArgArray_s *args) {
             }
         }
 
-        [encoder dispatchThreads:grid threadsPerThreadgroup:group];
+        // All repetitions use these bindings and can consume writes from the preceding dispatch.
+        for (int i = 0; i < repetitions; i++) {
+            [encoder dispatchThreads:grid threadsPerThreadgroup:group];
+        }
         [encoder endEncoding];
         if (!submit_and_wait(command, use_completion_event ? reusable : nullptr)) {
             return false;

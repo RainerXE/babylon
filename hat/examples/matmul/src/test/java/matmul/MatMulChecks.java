@@ -40,6 +40,7 @@ import java.util.Random;
 
 public class MatMulChecks {
     public static void main(String[] args) throws IllegalAccessException {
+        checkBatchSize();
         var lookup = MethodHandles.privateLookupIn(Main.class, MethodHandles.lookup());
         var accelerator = new Accelerator(lookup, Backend.FIRST);
         checkVectorizedMatMul(accelerator, 64);
@@ -58,6 +59,21 @@ public class MatMulChecks {
                 }
             }
             IO.println("FP16 and BF16 SIMD-group MatMul matched the CPU reference on Metal");
+        }
+    }
+
+    private static void checkBatchSize() {
+        if (SimdGroupMatMul.batchSize(new String[]{"--size=128"}) != 1
+                || SimdGroupMatMul.batchSize(new String[]{"--batch-size=8"}) != 8) {
+            throw new AssertionError("Wrong SIMD-group batch size");
+        }
+        for (String value : new String[]{"0", "-1", "invalid"}) {
+            try {
+                SimdGroupMatMul.batchSize(new String[]{"--batch-size=" + value});
+                throw new AssertionError("Accepted invalid SIMD-group batch size " + value);
+            } catch (IllegalArgumentException expected) {
+                // Invalid counts must be rejected before creating a Metal accelerator.
+            }
         }
     }
 
@@ -120,6 +136,7 @@ public class MatMulChecks {
             output.array(i, Float.NaN);
         }
         var range = SimdGroupMatMul.dispatchRange(size, blocked);
+        int repetitions = 8;
         if (bfloat) {
             var left = BF16Array.create(accelerator, elements);
             var right = BF16Array.create(accelerator, elements);
@@ -128,7 +145,7 @@ public class MatMulChecks {
                 right.array(i).value(BF16.of(hostRight[i]).value());
             }
             accelerator.compute((@Reflect Compute) cc ->
-                    SimdGroupMatMul.dispatchBFloat(cc, left, right, output, size, range, blocked));
+                    SimdGroupMatMul.dispatchBFloat(cc, left, right, output, size, range, blocked, repetitions));
         } else {
             var left = F16Array.create(accelerator, elements);
             var right = F16Array.create(accelerator, elements);
@@ -137,7 +154,7 @@ public class MatMulChecks {
                 right.array(i).value(F16.of(hostRight[i]).value());
             }
             accelerator.compute((@Reflect Compute) cc ->
-                    SimdGroupMatMul.dispatchHalf(cc, left, right, output, size, range, blocked));
+                    SimdGroupMatMul.dispatchHalf(cc, left, right, output, size, range, blocked, repetitions));
         }
 
         for (int row = 0; row < size; row++) {

@@ -295,6 +295,38 @@ void test_aliased_arguments() {
     check(array.data[0] == 24 && other.data[0] == 103, "Distinct arguments shared stale staging");
 }
 
+void test_repeated_dispatch() {
+    auto gpu = device();
+    auto kernel = compile(gpu.get(), "add_to_aliases");
+    using Storage = std::unique_ptr<void, decltype(&hat_metal_release_shared_buffer)>;
+    Storage storage(hat_metal_allocate_shared_buffer(gpu.get(), sizeof(IntArray), alignof(IntArray)),
+                    hat_metal_release_shared_buffer);
+    check(bool(storage), "Could not allocate shared Metal storage");
+    auto &shared = *new (storage.get()) IntArray(36);
+    IntArray staged(36);
+
+    DispatchContext dispatch{};
+    dispatch.dimensions = 1;
+    dispatch.gsx = 36;
+    Arguments<3> args(dispatch);
+    for (auto *array : {&shared, &staged}) {
+        array->data.fill(11);
+        args.argv[1] = buffer_arg(1, *array, RO_BYTE);
+        args.argv[2] = buffer_arg(2, *array, RW_BYTE);
+
+        check(!hat_metal_dispatch_repeated(kernel.get(), args.get(), 0), "Accepted zero repetitions");
+        check(!hat_metal_dispatch_repeated(kernel.get(), args.get(), -1), "Accepted negative repetitions");
+        check(std::all_of(array->data.begin(), array->data.end(), [](int value) { return value == 11; }),
+              "A rejected batch changed its output");
+
+        bool ok = hat_metal_dispatch_repeated(kernel.get(), args.get(), 8);
+        check(ok, hat_metal_last_error());
+        check(std::all_of(array->data.begin(), array->data.begin() + 36,
+                          [](int value) { return value == 51; }), "A repeat did not see the previous GPU write");
+        check(array->data[36] == 11 && array->state.ok(), "A batch changed the tail or footer");
+    }
+}
+
 void test_staging_reuse() {
     auto gpu = device();
     auto grid = compile(gpu.get(), "grid");
@@ -568,6 +600,8 @@ int main(int argc, char **argv) {
             test_scalar_bindings();
         } else if (name == "aliased_arguments") {
             test_aliased_arguments();
+        } else if (name == "repeated_dispatch") {
+            test_repeated_dispatch();
         } else if (name == "staging_reuse") {
             test_staging_reuse();
         } else if (name == "shared_buffers") {

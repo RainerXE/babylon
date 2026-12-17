@@ -305,21 +305,21 @@ final class SimdGroupMatMul {
 
     @Reflect
     static void dispatchHalf(ComputeContext cc, F16Array left, F16Array right, F32Array output,
-                             int size, NDRange range, boolean blocked) {
+                             int size, NDRange range, boolean blocked, int repetitions) {
         if (blocked) {
-            cc.dispatchKernel(range, () -> multiplyHalfBlocked(left, right, output, size));
+            cc.dispatchKernel(range, repetitions, () -> multiplyHalfBlocked(left, right, output, size));
         } else {
-            cc.dispatchKernel(range, () -> multiplyHalf(left, right, output, size));
+            cc.dispatchKernel(range, repetitions, () -> multiplyHalf(left, right, output, size));
         }
     }
 
     @Reflect
     static void dispatchBFloat(ComputeContext cc, BF16Array left, BF16Array right, F32Array output,
-                               int size, NDRange range, boolean blocked) {
+                               int size, NDRange range, boolean blocked, int repetitions) {
         if (blocked) {
-            cc.dispatchKernel(range, () -> multiplyBFloatBlocked(left, right, output, size));
+            cc.dispatchKernel(range, repetitions, () -> multiplyBFloatBlocked(left, right, output, size));
         } else {
-            cc.dispatchKernel(range, () -> multiplyBFloat(left, right, output, size));
+            cc.dispatchKernel(range, repetitions, () -> multiplyBFloat(left, right, output, size));
         }
     }
 
@@ -330,8 +330,23 @@ final class SimdGroupMatMul {
                 NDRange.Tile2D.of(tile, tile), NDRange.Warp2D.of(true, false));
     }
 
-    static void run(ParseArgs.Options options, String name, boolean bfloat) {
+    static int batchSize(String[] args) {
+        int size = 1;
+        String prefix = "--batch-size=";
+        for (String arg : args) {
+            if (arg.startsWith(prefix)) {
+                size = Integer.parseInt(arg.substring(prefix.length()));
+            }
+        }
+        if (size <= 0) {
+            throw new IllegalArgumentException("SIMD-group batch size must be positive");
+        }
+        return size;
+    }
+
+    static void run(ParseArgs.Options options, String name, boolean bfloat, String[] args) {
         int size = options.size();
+        int repetitions = batchSize(args);
         if (size <= 0 || size % TILE_SIZE != 0 || options.iterations() <= 0) {
             throw new IllegalArgumentException("SIMD-group matmul requires a positive size divisible by 8 and at least one iteration");
         }
@@ -360,7 +375,7 @@ final class SimdGroupMatMul {
                 hostLeft[i] = BF16.bfloat162float(a);
                 hostRight[i] = BF16.bfloat162float(b);
             }
-            dispatch = (@Reflect Compute) cc -> dispatchBFloat(cc, left, right, output, size, range, blocked);
+            dispatch = (@Reflect Compute) cc -> dispatchBFloat(cc, left, right, output, size, range, blocked, repetitions);
         } else {
             var left = F16Array.create(accelerator, elements);
             var right = F16Array.create(accelerator, elements);
@@ -372,18 +387,21 @@ final class SimdGroupMatMul {
                 hostLeft[i] = F16.f16ToFloat(a);
                 hostRight[i] = F16.f16ToFloat(b);
             }
-            dispatch = (@Reflect Compute) cc -> dispatchHalf(cc, left, right, output, size, range, blocked);
+            dispatch = (@Reflect Compute) cc -> dispatchHalf(cc, left, right, output, size, range, blocked, repetitions);
         }
 
+        if (repetitions > 1) {
+            IO.println("[INFO] Dispatches per timed batch: " + repetitions + " (CSV reports ns per dispatch)");
+        }
         float[] reference = options.checkResult() ? referenceProduct(hostLeft, hostRight, size) : null;
         var timers = new ArrayList<Long>();
         for (int i = 0; i < options.iterations(); i++) {
             long start = System.nanoTime();
             accelerator.compute(dispatch);
             long elapsed = System.nanoTime() - start;
-            timers.add(elapsed);
+            timers.add(elapsed / repetitions);
             if (options.verbose()) {
-                IO.println("Elapsed Time: " + elapsed + " ns");
+                IO.println("Elapsed Time: " + elapsed / repetitions + " ns");
             }
 
             if (reference != null && (i == 0 || i == options.iterations() - 1)) {
@@ -392,6 +410,9 @@ final class SimdGroupMatMul {
         }
 
         String label = name + "-" + size;
+        if (repetitions > 1) {
+            label += "-batch-" + repetitions;
+        }
         dumpStatsToCSVFile(List.of(timers), List.of(label), "table-results-mxm-" + label + ".csv");
     }
 

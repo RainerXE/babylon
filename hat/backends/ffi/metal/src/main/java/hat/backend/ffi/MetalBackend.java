@@ -94,7 +94,13 @@ public final class MetalBackend extends Backend {
     }
 
     @Override
-    public synchronized void dispatchKernel(KernelCallGraph graph, NDRange range, Object[] args) {
+    public void dispatchKernel(KernelCallGraph graph, NDRange range, Object[] args) {
+        dispatchKernelRepeated(graph, range, args, 1);
+    }
+
+    @Override
+    public synchronized void dispatchKernelRepeated(KernelCallGraph graph, NDRange range, Object[] args,
+                                                     int repetitions) {
         if (graph.useTensors()) {
             range = simdGroupRange(range);
         } else if (range.hasTile() || range.hasWarp()) {
@@ -107,7 +113,7 @@ public final class MetalBackend extends Backend {
         var compiled = kernels.computeIfAbsent(graph, g -> compile(g, args));
         ArgArray.update(compiled.arguments(), graph, args);
         try {
-            runtime.dispatch(compiled.kernel(), MappableIface.getMemorySegment(compiled.arguments()));
+            runtime.dispatch(compiled.kernel(), MappableIface.getMemorySegment(compiled.arguments()), repetitions);
         } finally {
             // The native argument array contains addresses, not references to their owners.
             Reference.reachabilityFence(args);

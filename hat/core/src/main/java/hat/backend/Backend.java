@@ -105,6 +105,16 @@ public  abstract class Backend implements ArenaAndLookupCarrier {
 
     public abstract void dispatchKernel(KernelCallGraph kernelCallGraph, NDRange ndRange, Object[] args);
 
+    /** Dispatches the same kernel and arguments in order. Backends may batch the submissions. */
+    public void dispatchKernelRepeated(KernelCallGraph kernelCallGraph, NDRange ndRange, Object[] args, int repetitions) {
+        if (repetitions <= 0) {
+            throw new IllegalArgumentException("Kernel repeat count must be positive");
+        }
+        for (int i = 0; i < repetitions; i++) {
+            dispatchKernel(kernelCallGraph, ndRange, args);
+        }
+    }
+
     public abstract void dispatchTile(KernelCallGraph kernelCallGraph, NDRange kernelContext, Object... args);
 
     public static  CoreOp.FuncOp injectBufferTracking(Config config, MethodHandles.Lookup lookup, CoreOp.FuncOp funcOp) {

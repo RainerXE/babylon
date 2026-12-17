@@ -81,6 +81,17 @@ fragment once. Smaller matrices use an 8×8 tile per SIMD group. The demo accept
 square matrices with sides divisible by eight and checks all output elements
 against a Java FP32 reference.
 
+Use `--batch-size=8` with either SIMD-group demo to repeat eight dispatches in
+one Metal command buffer. The default batch size is one. `--iterations` counts
+timed batches, and the CSV reports elapsed nanoseconds divided by the number of
+dispatches in each batch.
+
+The HAT API is `ComputeContext.dispatchKernel(range, repetitions, kernel)`.
+Metal encodes those launches in order with the same arguments and range and
+waits once for the batch. Shared writes are visible on return, and staged
+buffers are copied back after the final launch. Other backends can execute the
+repetitions through their regular dispatch path.
+
 Run the Java native-runtime and code generation checks after packaging.
 
 ~~~sh
