@@ -31,11 +31,14 @@ import hat.Config;
 import hat.NDRange;
 import hat.backend.Backend;
 import hat.buffer.BF16Array;
+import hat.buffer.F16Array;
+import hat.buffer.F32Array;
 import hat.buffer.S32Array;
 import hat.callgraph.KernelCallGraph;
 import hat.codetypes.TileType;
 import hat.dialect.TileOps;
 import hat.types.BF16;
+import hat.types.Tensor;
 import jdk.incubator.code.Reflect;
 import jdk.incubator.code.dialect.core.CoreOp;
 import jdk.incubator.code.dialect.java.JavaType;
@@ -73,6 +76,21 @@ public class MetalCodegenChecks {
     @Reflect
     private static void computeBFloatOperators(ComputeContext cc, BF16Array input, BF16Array output, float operand) {
         cc.dispatchKernel(NDRange.of1D(1), () -> bfloatOperators(input, output, operand));
+    }
+
+    @Reflect
+    private static void tensorTileOffsets(F16Array input, F32Array output) {
+        var shape = Tensor.shape(8, 8, 8);
+        Tensor a = Tensor.loadF16(input, 1, 2, 24, shape, Tensor.ofColumnMajor());
+        Tensor b = Tensor.loadF16(input, 3, 4, 24, shape);
+        Tensor result = Tensor.zeros(shape, float.class);
+        result = Tensor.mma(a, b, result);
+        Tensor.store(output, 2, 3, result, 24, Tensor.ofColumnMajor());
+    }
+
+    @Reflect
+    private static void computeTensorTileOffsets(ComputeContext cc, F16Array input, F32Array output) {
+        cc.dispatchKernel(NDRange.of2D(32, 1, 32, 1), () -> tensorTileOffsets(input, output));
     }
 
     private static final class RecordingBackend extends Backend {
@@ -153,6 +171,23 @@ public class MetalCodegenChecks {
             if (!kernel.contains("BF16_OF(hat_bf16_float(a) / hat_bf16_float(b))")
                     || !kernel.contains("BF16_OF(hat_bf16_float(a) + hat_bf16_float(operand))")) {
                 throw new AssertionError("Expected FP32 lowering for division and mixed BF16/FP32 operators");
+            }
+
+            var tensorInput = F16Array.create(accelerator, 24 * 24);
+            var tensorOutput = F32Array.create(accelerator, 24 * 24);
+            accelerator.compute((@Reflect Compute) cc ->
+                    computeTensorTileOffsets(cc, tensorInput, tensorOutput));
+            String tensorSource = new MetalHATKernelBuilder(backend.graph)
+                    .build(backend.config(), new Object[]{tensorInput, tensorOutput});
+            int helperStart = tensorSource.indexOf("inline device T *hat_matrix_tile");
+            if (helperStart < 0) {
+                throw new AssertionError("Missing Metal tensor address helper");
+            }
+            String helper = tensorSource.substring(helperStart, tensorSource.indexOf('}', helperStart));
+            if (helper.contains("ulong")
+                    || !helper.contains("column * leading + row")
+                    || !helper.contains("row * leading + column")) {
+                throw new AssertionError("Expected 32-bit element offsets for both tensor layouts");
             }
         }
         IO.println("Metal code generation capability checks passed");

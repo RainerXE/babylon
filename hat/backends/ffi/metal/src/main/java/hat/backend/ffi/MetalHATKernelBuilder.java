@@ -104,8 +104,9 @@ final class MetalHATKernelBuilder extends C99HATKernelBuilder<MetalHATKernelBuil
                         template<typename T>
                         inline device T *hat_matrix_tile(device T *data, uint row, uint column,
                                                          uint leading, bool columnMajor) {
-                            return data + (columnMajor ? ulong(column) * leading + row
-                                                        : ulong(row) * leading + column);
+                            // HAT tensor arrays have an int element count. Keep the offset in elements.
+                            uint offset = columnMajor ? column * leading + row : row * leading + column;
+                            return data + offset;
                         }
 
                         """))
