@@ -36,11 +36,15 @@ import hat.types.F16;
 import jdk.incubator.code.Reflect;
 
 import java.lang.invoke.MethodHandles;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Random;
+import java.util.function.Consumer;
 
 public class MatMulChecks {
     public static void main(String[] args) throws IllegalAccessException {
         checkBatchSize();
+        checkPairedTiming();
         var lookup = MethodHandles.privateLookupIn(Main.class, MethodHandles.lookup());
         var accelerator = new Accelerator(lookup, Backend.FIRST);
         checkVectorizedMatMul(accelerator, 64);
@@ -64,6 +68,26 @@ public class MatMulChecks {
         }
     }
 
+    private static void checkPairedTiming() {
+        var calls = new ArrayList<String>();
+        var timings = SimdGroupMatMul.measurePaired(3, 8,
+                separate -> calls.add(separate ? "separate" : "batched"),
+                separate -> calls.add(separate ? "check separate" : "check batched"));
+        var expected = List.of("check separate", "check batched",
+                "separate", "batched", "batched", "separate",
+                "separate", "batched", "batched", "separate",
+                "separate", "batched", "batched", "separate",
+                "separate", "batched", "batched", "separate",
+                "check separate", "check batched");
+        if (!calls.equals(expected)) {
+            throw new AssertionError("Paired warmups, alternating order or correctness checks are wrong: " + calls);
+        }
+        if (timings.size() != 2 || timings.stream().anyMatch(series ->
+                series.size() != 3 || series.stream().anyMatch(ns -> ns < 0))) {
+            throw new AssertionError("Expected three measured samples per submission mode");
+        }
+    }
+
     @Reflect
     private static void checkIndependentMatMul(Accelerator accelerator, int size, boolean blocked) {
         int elements = size * size;
@@ -82,14 +106,18 @@ public class MatMulChecks {
             bfloatRight.array(i).value(BF16.of(diagonal ? -3 : 0).value());
         }
         var range = SimdGroupMatMul.dispatchRange(size, blocked);
-        for (boolean serial : new boolean[]{false, true}) {
+        Consumer<Boolean> dispatch = mode -> {
+            boolean serial = mode;
+            accelerator.compute((@Reflect Compute) cc ->
+                    SimdGroupMatMul.dispatchIndependent(cc, left, right, outputs, size, range, blocked, serial));
+        };
+        SimdGroupMatMul.measurePaired(2, outputs.length, dispatch, mode -> {
             for (var output : outputs) {
                 for (int i = 0; i <= elements; i++) {
                     output.array(i, Float.NaN);
                 }
             }
-            accelerator.compute((@Reflect Compute) cc ->
-                    SimdGroupMatMul.dispatchIndependent(cc, left, right, outputs, size, range, blocked, serial));
+            dispatch.accept(mode);
             for (int i = 0; i < elements; i++) {
                 if (outputs[0].array(i) != 2 * (i % 11 - 5) || outputs[1].array(i) != -3 * (i % 7 - 3)) {
                     throw new AssertionError("Wrong mixed-precision batch result at " + i);
@@ -98,7 +126,7 @@ public class MatMulChecks {
             if (!Float.isNaN(outputs[0].array(elements)) || !Float.isNaN(outputs[1].array(elements))) {
                 throw new AssertionError("Independent SIMD-group batch overwrote an output tail");
             }
-        }
+        });
     }
 
     private static void checkBatchSize() {

@@ -43,6 +43,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Random;
+import java.util.function.Consumer;
 
 import static hat.HATMath.min;
 import static hat.KernelContext.GIX;
@@ -54,6 +55,7 @@ final class SimdGroupMatMul {
     private static final int TILE_SIZE = 8;
     private static final int BLOCK_SIZE = 4 * TILE_SIZE;
     private static final int BLOCKED_MIN_SIZE = 256;
+    private static final int PAIRED_WARMUP_PAIRS = 5;
 
     private SimdGroupMatMul() {
     }
@@ -377,6 +379,33 @@ final class SimdGroupMatMul {
         return size;
     }
 
+    static List<List<Long>> measurePaired(int iterations, int jobs, Consumer<Boolean> dispatch,
+                                          Consumer<Boolean> verify) {
+        if (verify != null) {
+            verify.accept(true);
+            verify.accept(false);
+        }
+        var separateTimes = new ArrayList<Long>(iterations);
+        var batchedTimes = new ArrayList<Long>(iterations);
+        for (int pair = -PAIRED_WARMUP_PAIRS; pair < iterations; pair++) {
+            boolean separateFirst = ((pair + PAIRED_WARMUP_PAIRS) & 1) == 0;
+            for (int pass = 0; pass < 2; pass++) {
+                boolean separate = (pass == 0) == separateFirst;
+                long start = System.nanoTime();
+                dispatch.accept(separate);
+                long elapsed = System.nanoTime() - start;
+                if (pair >= 0) {
+                    (separate ? separateTimes : batchedTimes).add(elapsed / jobs);
+                }
+            }
+        }
+        if (verify != null) {
+            verify.accept(true);
+            verify.accept(false);
+        }
+        return List.of(separateTimes, batchedTimes);
+    }
+
     static void run(ParseArgs.Options options, String name, boolean bfloat, String[] args) {
         int size = options.size();
         int repetitions = batchSize(args);
@@ -385,9 +414,13 @@ final class SimdGroupMatMul {
         }
 
         var flags = Arrays.asList(args);
-        boolean independent = flags.contains("--independent-buffers");
+        boolean paired = flags.contains("--paired");
+        boolean independent = paired || flags.contains("--independent-buffers");
         boolean serial = flags.contains("--serial");
         boolean mixed = flags.contains("--mixed-precision");
+        if (paired && serial) {
+            throw new IllegalArgumentException("--paired already runs both submission modes and cannot be used with --serial");
+        }
         if ((mixed || serial) && !independent) {
             throw new IllegalArgumentException("--serial and --mixed-precision require --independent-buffers");
         }
@@ -442,6 +475,52 @@ final class SimdGroupMatMul {
             }
         }
 
+        String label = name + "-" + size;
+        if (repetitions > 1) {
+            label += "-batch-" + repetitions;
+        }
+        if (independent) {
+            label += "-independent";
+            if (paired) {
+                label += "-paired";
+            } else if (serial) {
+                label += "-serial";
+            }
+            if (mixed) {
+                label += "-mixed";
+            }
+        }
+        String csvFile = "table-results-mxm-" + label + ".csv";
+
+        if (paired) {
+            Consumer<Boolean> launch = mode -> {
+                boolean separate = mode;
+                accelerator.compute((@Reflect Compute) cc ->
+                        dispatchIndependent(cc, left, right, outputs, size, range, blocked, separate));
+            };
+            Consumer<Boolean> verify = references == null ? null : separate -> {
+                // Clear the shared outputs so either mode must write its own result.
+                for (var output : outputs) {
+                    for (int i = 0; i < elements; i++) {
+                        output.array(i, Float.NaN);
+                    }
+                }
+                launch.accept(separate);
+                for (int job = 0; job < jobs; job++) {
+                    checkOutput(outputs[job], references[job]);
+                }
+            };
+            var timings = measurePaired(options.iterations(), jobs, launch, verify);
+            if (options.verbose()) {
+                for (int i = 0; i < options.iterations(); i++) {
+                    IO.println("Pair " + (i + 1) + " separate " + timings.getFirst().get(i)
+                            + " ns/dispatch, batched " + timings.getLast().get(i) + " ns/dispatch");
+                }
+            }
+            dumpStatsToCSVFile(timings, List.of("separate_ns_per_dispatch", "batched_ns_per_dispatch"), csvFile);
+            return;
+        }
+
         Compute dispatch;
         if (independent) {
             dispatch = (@Reflect Compute) cc -> dispatchIndependent(cc, left, right, outputs, size, range, blocked, serial);
@@ -476,17 +555,7 @@ final class SimdGroupMatMul {
             }
         }
 
-        String label = name + "-" + size;
-        if (repetitions > 1) {
-            label += "-batch-" + repetitions;
-        }
-        if (independent) {
-            label += serial ? "-independent-serial" : "-independent";
-            if (mixed) {
-                label += "-mixed";
-            }
-        }
-        dumpStatsToCSVFile(List.of(timers), List.of(label), "table-results-mxm-" + label + ".csv");
+        dumpStatsToCSVFile(List.of(timers), List.of(label), csvFile);
     }
 
     private static float[] referenceProduct(float[] left, float[] right, int size) {

@@ -102,6 +102,22 @@ java @.ffi-metal-example matmul.Main --kernel=2DSIMDGROUP_FP16 --size=128 \
   --batch-size=8 --independent-buffers --mixed-precision --iterations=26 --check
 ~~~
 
+Use `--paired` to compare separate submissions with one batched submission in
+the same JVM. It implies `--independent-buffers` and reuses the same inputs and
+outputs in both modes. Each pair runs both modes and reverses the order of the
+preceding pair. The benchmark discards five warmup pairs and writes one CSV row
+per measured pair with separate and batched nanoseconds per matmul. With
+`--check`, both modes must independently match the CPU reference before and
+after timing.
+
+~~~sh
+java @.ffi-metal-example matmul.Main --kernel=2DSIMDGROUP_FP16 --size=2048 \
+  --batch-size=8 --paired --iterations=21 --check
+~~~
+
+Use `2DSIMDGROUP_BF16` for BF16 or add `--mixed-precision` to compare a batch
+containing both precisions.
+
 `ComputeContext.dispatchKernelBatch` accepts a list of launches, each with its
 own kernel, range, and captured arguments. Metal encodes those launches in a
 single serial command buffer. Each staged buffer keeps the same Metal
