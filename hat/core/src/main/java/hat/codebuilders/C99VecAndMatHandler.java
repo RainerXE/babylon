@@ -45,11 +45,9 @@ import java.lang.reflect.Field;
 import java.util.Collections;
 import java.util.List;
 import java.util.function.Consumer;
-import java.util.stream.Stream;
 
 public class C99VecAndMatHandler {
 
-    static final String SHADER_MAIN_IMAGE = "mainImage";
     static final String SHAPE_FIELD_NAME = "shape";
 
     static IfaceValue.vec.Shape getVecShape(java.lang.reflect.Type vecClass) {
@@ -91,7 +89,7 @@ public class C99VecAndMatHandler {
     }
 
     public static boolean isVecInvoke(OpHelper.Invoke invoke) {
-        return (invoke.named(SHADER_MAIN_IMAGE) || invoke.refIs(F32.class, Uniforms.class, IfaceValue.vec.class, IfaceValue.mat.class));
+        return invoke.refIs(F32.class, Uniforms.class, IfaceValue.vec.class, IfaceValue.mat.class);
     }
 
     public static String mangledName(OpHelper.Invoke invoke) {
@@ -100,14 +98,6 @@ public class C99VecAndMatHandler {
                 + invoke.name() + "_"
                 + clName(invoke.lookup(), (JavaType) invoke.resultFromOperandNOrNull(0).type()) + "_"
                 + clName(invoke.lookup(), (JavaType) invoke.resultFromOperandNOrNull(1).type());
-    }
-
-    public static <T extends C99HATKernelBuilder<T>> void args(C99HATKernelBuilder<T> bldr, Stream<Op.Result> argStream) {
-        bldr.paren(_ -> bldr.commaSpaceSeparated(argStream, operand -> bldr.recurse(operand.op())));
-    }
-
-    public static <T extends C99HATKernelBuilder<T>> void nameAndArgs(String name, C99HATKernelBuilder<T> bldr, Stream<Op.Result> argStream) {
-        bldr.funcName(name).paren(_ -> args(bldr, argStream));
     }
 
     public static <T extends C99HATKernelBuilder<T>> void nameAndArgs(OpHelper.Invoke invoke, String newName, C99HATKernelBuilder<T> bldr) {
@@ -155,16 +145,26 @@ public class C99VecAndMatHandler {
     }
 
     public static <T extends C99HATKernelBuilder<T>> void handleUniformsInvoke(C99HATKernelBuilder<T> bldr, OpHelper.Invoke invoke) {
-        bldr.cast(_ -> bldr.type((JavaType) invoke.returnType()));
-        switch (invoke.name()) {
-            case "iResolution" -> bldr.paren(_ ->
-                    bldr.sep(List.of("x", "y", "z"), _ -> bldr.csp(), lane -> bldr.id("uniforms").rarrow().id(invoke.name()).dot().id(lane))
-            );
-            case "iMouse" ->
-                    bldr.paren(_ -> bldr.sep(List.of("x", "y"), _ -> bldr.csp(), lane -> bldr.id("uniforms").rarrow().id(invoke.name()).dot().id(lane))
-                    );
-            case "iTime" -> bldr.id("uniforms").rarrow().id(invoke.name());
-            default -> throw new RuntimeException("some other uniform" + invoke.name());
+        if (invoke.operandCount() != 1) {
+            throw new UnsupportedOperationException("Unsupported shader uniform access " + invoke.name());
+        }
+        List<String> lanes = switch (invoke.name()) {
+            case "fragCoord", "iMouse" -> List.of("x", "y");
+            case "iResolution" -> List.of("x", "y", "z");
+            case "fragColor" -> List.of("x", "y", "z", "w");
+            case "iTime", "iFrame" -> List.of();
+            default -> throw new UnsupportedOperationException("Unsupported shader uniform access " + invoke.name());
+        };
+        Runnable field = () -> bldr.recurse(invoke.opFromFirstOperandOrNull()).rarrow().id(invoke.name());
+        if (lanes.isEmpty()) {
+            field.run();
+        } else {
+            // The uniform schema stores vector lanes as scalar struct members.
+            bldr.shaderVectorConstructor(clName(invoke.lookup(), (JavaType) invoke.returnType()), () ->
+                    bldr.sep(lanes, _ -> bldr.csp(), lane -> {
+                        field.run();
+                        bldr.dot().id(lane);
+                    }));
         }
     }
 
@@ -173,12 +173,13 @@ public class C99VecAndMatHandler {
             // A call on a field of the uniforms
             // so uniforms_t.iTime -> uniforms.iTime;
             bldr.recurse(invoke.opFromFirstOperandOrNull()).dot().id(invoke.name());
-        } else if (invoke instanceof OpHelper.Invoke.Virtual && invoke.operandCount() == 1 && invoke.refIs(vec3.class, vec2.class, vec4.class)) {
+        } else if (invoke instanceof OpHelper.Invoke.Virtual && invoke.operandCount() == 1
+                && invoke.refIs(vec2.class, vec3.class, vec4.class, ivec2.class)) {
             // an accessor on a vec say v.x() -> v.x
             bldr.recurse(invoke.opFromFirstOperandOrNull()).dot().id(invoke.name());
-        } else if (invoke.nameMatchesRegex("vec[234]")) { //  a psuedo vec2 constructor vec2(....) -> (vec2)(....)
-            bldr.paren(_ -> bldr.type(invoke.name()));
-            args(bldr, invoke.operandsAsResults());
+        } else if (invoke.nameMatchesRegex("vec[234]|ivec2")) {
+            bldr.shaderVectorConstructor(invoke.name(), () ->
+                    bldr.commaSpaceSeparated(invoke.operandsAsResults(), operand -> bldr.recurse(operand.op())));
         } else if (invoke.nameMatchesRegex("(mod|reflect)")) {
             mangledNameAndArgs(invoke, bldr);
         } else if (invoke.named("mul") && invoke.operandCount() == 2 && hasVecOperand(invoke)) {
@@ -249,9 +250,7 @@ public class C99VecAndMatHandler {
     }
 
     public static <T extends C99HATKernelBuilder<T>> void handleInvoke(C99HATKernelBuilder<T> bldr, OpHelper.Invoke invoke) {
-        if (invoke.named(SHADER_MAIN_IMAGE)) {
-            nameAndArgs(invoke, bldr);
-        } else if (invoke.refIs(F32.class)) {
+        if (invoke.refIs(F32.class)) {
             handleF32Invoke(bldr, invoke);
         } else if (invoke.refIs(Uniforms.class)) {
             handleUniformsInvoke(bldr, invoke);
@@ -290,10 +289,10 @@ public class C99VecAndMatHandler {
         List.of(new NamedVecShape("ivec2", vec2.shape)).forEach(ns ->
                 builder.typedefKeyword().sp().type("int" + ns.shape.lanes()).sp().type(ns.name).snl()
         );
-        createMatFunctions(builder, false);
+        createMatFunctions(builder);
 
         createModFunctions(builder);
-        createRoundFunctions(builder, false);
+        createRoundFunctions(builder);
 
         genFunc(builder, "vec3", "reflect", "vec3", "vec3", _ ->
                 builder.returnKeyword().sp().id("l").sp().minus().id("r").sp().mul().sp()
@@ -301,7 +300,7 @@ public class C99VecAndMatHandler {
                         .sp().mul().floatConst(2).semicolon());
     }
 
-    public static <T extends C99HATKernelBuilder<T>> void createMatFunctions(C99HATKernelBuilder<T> builder, boolean metal) {
+    public static <T extends C99HATKernelBuilder<T>> void createMatFunctions(C99HATKernelBuilder<T> builder) {
         record NamedMatShape(String name, IfaceValue.mat.Shape shape) {
         }
         List.of(new NamedMatShape("mat2", mat2.shape), new NamedMatShape("mat3", mat3.shape)).forEach(ns -> {
@@ -312,38 +311,35 @@ public class C99VecAndMatHandler {
             String elements = String.join(",", Collections.nCopies(ns.name.equals("mat2") ? 4 : 9, "s"));
             builder.func(_ -> builder.type(ns.name), ns.name + "_splat",
                     _ -> builder.type("float").sp().id("s"),
-                    _ -> matrixFunctionReturn(builder, ns.name, elements, metal)).semicolon();
+                    _ -> vectorOrMatrixReturn(builder, ns.name, elements)).semicolon();
         });
 
         // Matrix elements are ordered by column, then row; vectors on the left
         // are row vectors and vectors on the right are column vectors.
         genFunc(builder, "vec2", "mul", "vec2", "mat2", _ ->
-                matrixFunctionReturn(builder, "vec2", "l.x*r._00+l.y*r._01,l.x*r._10+l.y*r._11", metal));
+                vectorOrMatrixReturn(builder, "vec2", "l.x*r._00+l.y*r._01,l.x*r._10+l.y*r._11"));
         genFunc(builder, "vec2", "mul", "mat2", "vec2", _ ->
-                matrixFunctionReturn(builder, "vec2", "l._00*r.x+l._10*r.y,l._01*r.x+l._11*r.y", metal));
+                vectorOrMatrixReturn(builder, "vec2", "l._00*r.x+l._10*r.y,l._01*r.x+l._11*r.y"));
         genFunc(builder, "vec3", "mul", "vec3", "mat3", _ ->
-                matrixFunctionReturn(builder, "vec3",
-                        "l.x*r._00+l.y*r._01+l.z*r._02,l.x*r._10+l.y*r._11+l.z*r._12,l.x*r._20+l.y*r._21+l.z*r._22", metal));
+                vectorOrMatrixReturn(builder, "vec3",
+                        "l.x*r._00+l.y*r._01+l.z*r._02,l.x*r._10+l.y*r._11+l.z*r._12,l.x*r._20+l.y*r._21+l.z*r._22"));
         genFunc(builder, "vec3", "mul", "mat3", "vec3", _ ->
-                matrixFunctionReturn(builder, "vec3",
-                        "l._00*r.x+l._10*r.y+l._20*r.z,l._01*r.x+l._11*r.y+l._21*r.z,l._02*r.x+l._12*r.y+l._22*r.z", metal));
+                vectorOrMatrixReturn(builder, "vec3",
+                        "l._00*r.x+l._10*r.y+l._20*r.z,l._01*r.x+l._11*r.y+l._21*r.z,l._02*r.x+l._12*r.y+l._22*r.z"));
         genFunc(builder, "mat3", "mul", "mat3", "mat3", _ ->
-                matrixFunctionReturn(builder, "mat3",
-                        "l._00*r._00,l._01*r._01,l._02*r._02,l._10*r._10,l._11*r._11,l._12*r._12,l._20*r._20,l._21*r._21,l._22*r._22", metal));
+                vectorOrMatrixReturn(builder, "mat3",
+                        "l._00*r._00,l._01*r._01,l._02*r._02,l._10*r._10,l._11*r._11,l._12*r._12,l._20*r._20,l._21*r._21,l._22*r._22"));
         genFunc(builder, "mat2", "mul", "mat2", "mat2", _ ->
-                matrixFunctionReturn(builder, "mat2", "l._00*r._00,l._01*r._01,l._10*r._10,l._11*r._11", metal));
+                vectorOrMatrixReturn(builder, "mat2", "l._00*r._00,l._01*r._01,l._10*r._10,l._11*r._11"));
     }
 
-    private static <T extends C99HATKernelBuilder<T>> void matrixFunctionReturn(
-            C99HATKernelBuilder<T> builder, String type, String expression, boolean metal) {
+    private static <T extends C99HATKernelBuilder<T>> void vectorOrMatrixReturn(
+            C99HATKernelBuilder<T> builder, String type, String expression) {
         builder.returnKeyword().sp();
-        //    builder.type(type);
-        builder.paren(_ -> builder.type(type));
-
         if (type.startsWith("mat")) {
-            builder.brace(_ -> builder.preformatted(expression));
+            builder.cast(_ -> builder.type(type)).brace(_ -> builder.preformatted(expression));
         } else {
-            builder.paren(_ -> builder.preformatted(expression));
+            builder.shaderVectorConstructor(type, () -> builder.preformatted(expression));
         }
         builder.semicolon();
     }
@@ -353,8 +349,7 @@ public class C99VecAndMatHandler {
         nameAndArgs(invoke, clName(invoke.lookup(), (JavaType) invoke.returnType()) + "_round", builder);
     }
 
-    public static <T extends C99HATKernelBuilder<T>> void createRoundFunctions(
-            C99HATKernelBuilder<T> builder, boolean metal) {
+    public static <T extends C99HATKernelBuilder<T>> void createRoundFunctions(C99HATKernelBuilder<T> builder) {
         // F32.round uses Math.round(float): ties toward +infinity and an int result converted to float.
         builder.func(_ -> builder.type("float"), "float_round",
                 _ -> builder.type("float").sp().id("x"),
@@ -371,7 +366,7 @@ public class C99VecAndMatHandler {
                     .map(lane -> "float_round(v." + lane + ")").toList());
             builder.func(_ -> builder.type(type), type + "_round",
                     _ -> builder.type(type).sp().id("v"),
-                    _ -> matrixFunctionReturn(builder, type, lanes, metal)).semicolon();
+                    _ -> vectorOrMatrixReturn(builder, type, lanes)).semicolon();
         });
     }
 

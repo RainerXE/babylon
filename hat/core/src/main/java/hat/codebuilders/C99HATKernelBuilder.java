@@ -1146,6 +1146,10 @@ public abstract class C99HATKernelBuilder<T extends C99HATKernelBuilder<T>> exte
         );
     }
 
+    protected void shaderVectorConstructor(String vectorType, Runnable arguments) {
+        paren(_ -> cast(_ -> type(vectorType)).paren(_ -> arguments.run()));
+    }
+
     private VarTable.HATOpAttribute getDeviceRegion(CoreOp.VarOp varOp) {
         return varTable.getAttributeOrThrow(scopedCodeBuilderContext.funcOp().funcName(), varOp);
     }

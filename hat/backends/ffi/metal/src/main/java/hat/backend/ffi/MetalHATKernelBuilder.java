@@ -99,6 +99,11 @@ final class MetalHATKernelBuilder extends C99HATKernelBuilder<MetalHATKernelBuil
                 }
 
                 """)
+                // Java rounds the intermediate result of shader multiply-add expressions.
+                .when(!useS16Types() && !kernelCallGraph.accessedVecClasses.isEmpty(), _ -> emitText("""
+                        #pragma METAL fp contract(off)
+
+                        """))
                 .when(useTensors(), _ -> emitText("""
                         #include <metal_simdgroup_matrix>
 
@@ -268,6 +273,11 @@ final class MetalHATKernelBuilder extends C99HATKernelBuilder<MetalHATKernelBuil
             }
             id("hat_work_item");
         });
+    }
+
+    @Override
+    protected void shaderVectorConstructor(String vectorType, Runnable arguments) {
+        type(vectorType).paren(_ -> arguments.run());
     }
 
     @Override

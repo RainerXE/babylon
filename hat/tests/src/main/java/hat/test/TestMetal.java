@@ -33,6 +33,7 @@ import hat.buffer.F16Array;
 import hat.buffer.F32Array;
 import hat.buffer.F32ArrayPadded;
 import hat.buffer.S32Array;
+import hat.buffer.Uniforms;
 import hat.test.annotation.HatTest;
 import hat.test.exceptions.HATTestBackendNotSupported;
 import hat.types.BF16;
@@ -40,7 +41,14 @@ import hat.types.F16;
 import hat.types.Float2;
 import hat.types.Float4;
 import hat.types.Tensor;
+import hat.types.ivec2;
+import hat.types.mat2;
+import hat.types.mat3;
+import hat.types.vec2;
+import hat.types.vec3;
+import hat.types.vec4;
 import jdk.incubator.code.Reflect;
+import optkl.ifacemapper.MappableIface;
 
 import java.lang.invoke.MethodHandles;
 import java.util.List;
@@ -57,6 +65,152 @@ public class TestMetal {
             throw new HATTestBackendNotSupported("Requires the Metal provider");
         }
         return accelerator;
+    }
+
+    @Reflect
+    private static void shaderVectors(@MappableIface.RW F32Array output) {
+        vec2 xy = vec2.vec2(2.0f, -3.0f);
+        vec3 xyz = vec3.vec3(xy, 5.0f);
+        vec4 xyzw = vec4.vec4(xyz, -7.0f);
+        ivec2 ij = ivec2.ivec2(-11, 13);
+        output.array(0, xyzw.x());
+        output.array(1, xyzw.y());
+        output.array(2, xyzw.z());
+        output.array(3, xyzw.w());
+        output.array(4, vec3.vec3(17.0f, 19.0f, 23.0f).y());
+        output.array(5, vec4.vec4(xy, 29.0f, 31.0f).z());
+        output.array(6, vec4.vec4(37.0f).w());
+        output.array(7, (float) ij.x());
+        output.array(8, (float) ij.y());
+    }
+
+    @Reflect
+    private static void runShaderVectors(ComputeContext cc, F32Array output) {
+        cc.dispatchKernel(NDRange.of1D(1), () -> shaderVectors(output));
+    }
+
+    @HatTest
+    @Reflect
+    public static void testShaderVectors() {
+        var accelerator = accelerator();
+        var output = F32Array.create(accelerator, 9);
+        accelerator.compute(cc -> runShaderVectors(cc, output));
+        float[] expected = {2, -3, 5, -7, 19, 29, 37, -11, 13};
+        for (int i = 0; i < expected.length; i++) {
+            assertEquals(expected[i], output.array(i), 0.0f);
+        }
+    }
+
+    @Reflect
+    private static vec4 mainImage(Uniforms input) {
+        return input.fragColor();
+    }
+
+    @Reflect
+    private static void shaderUniforms(@MappableIface.RO Uniforms input, @MappableIface.RW F32Array output) {
+        vec2 coord = input.fragCoord();
+        vec4 color = mainImage(input);
+        vec3 size = input.iResolution();
+        ivec2 mouse = input.iMouse();
+        output.array(0, coord.x());
+        output.array(1, input.fragCoord().y());
+        output.array(2, color.x());
+        output.array(3, color.y());
+        output.array(4, color.z());
+        output.array(5, input.fragColor().w());
+        output.array(6, size.x());
+        output.array(7, size.y());
+        output.array(8, input.iResolution().z());
+        output.array(9, (float) mouse.x());
+        output.array(10, (float) input.iMouse().y());
+        output.array(11, input.iTime());
+        output.array(12, (float) (input.iFrame() >> 32));
+    }
+
+    @Reflect
+    private static void runShaderUniforms(ComputeContext cc, Uniforms input, F32Array output) {
+        cc.dispatchKernel(NDRange.of1D(1), () -> shaderUniforms(input, output));
+    }
+
+    @HatTest
+    @Reflect
+    public static void testShaderUniforms() {
+        var accelerator = accelerator();
+        var input = Uniforms.create(accelerator);
+        input.fragCoord().x(2.5f);
+        input.fragCoord().y(-3.5f);
+        input.fragColor().x(5.5f);
+        input.fragColor().y(-7.5f);
+        input.fragColor().z(11.5f);
+        input.fragColor().w(-13.5f);
+        input.iResolution().x(17.0f);
+        input.iResolution().y(19.0f);
+        input.iResolution().z(23.0f);
+        input.iMouse().x(-29);
+        input.iMouse().y(31);
+        input.iTime(37.25f);
+        input.iFrame(41L << 32);
+        var output = F32Array.create(accelerator, 13);
+        accelerator.compute(cc -> runShaderUniforms(cc, input, output));
+        float[] expected = {2.5f, -3.5f, 5.5f, -7.5f, 11.5f, -13.5f, 17.0f, 19.0f, 23.0f, -29, 31, 37.25f, 41};
+        for (int i = 0; i < expected.length; i++) {
+            assertEquals(expected[i], output.array(i), 0.0f);
+        }
+    }
+
+    @Reflect
+    private static void shaderVectorHelpers(@MappableIface.RW F32Array output) {
+        vec2 xy = vec2.vec2(2.0f, -3.0f);
+        vec3 xyz = vec3.vec3(xy, 5.0f);
+        mat2 m2 = mat2.mat2(1.0f, 2.0f, 3.0f, 4.0f);
+        mat3 m3 = mat3.mat3(1.0f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f, 7.0f, 8.0f, 9.0f);
+        vec2 a = vec2.mul(xy, m2);
+        vec2 b = vec2.mul(m2, xy);
+        vec3 c = vec3.mul(xyz, m3);
+        vec3 d = vec3.mul(m3, xyz);
+        vec2 e = vec2.round(vec2.vec2(-1.5f, 2.5f));
+        vec3 f = vec3.round(vec3.vec3(-2.5f, 3.5f, -4.5f));
+        vec4 g = vec4.round(vec4.vec4(-3.5f, 4.5f, -5.5f, 6.5f));
+        output.array(0, a.x());
+        output.array(1, a.y());
+        output.array(2, b.x());
+        output.array(3, b.y());
+        output.array(4, c.x());
+        output.array(5, c.y());
+        output.array(6, c.z());
+        output.array(7, d.x());
+        output.array(8, d.y());
+        output.array(9, d.z());
+        output.array(10, e.x());
+        output.array(11, e.y());
+        output.array(12, f.x());
+        output.array(13, f.y());
+        output.array(14, f.z());
+        output.array(15, g.x());
+        output.array(16, g.y());
+        output.array(17, g.z());
+        output.array(18, g.w());
+        output.array(19, output.array(19) * output.array(20) - 1.0f);
+    }
+
+    @Reflect
+    private static void runShaderVectorHelpers(ComputeContext cc, F32Array output) {
+        cc.dispatchKernel(NDRange.of1D(1), () -> shaderVectorHelpers(output));
+    }
+
+    @HatTest
+    @Reflect
+    public static void testShaderVectorHelpers() {
+        var accelerator = accelerator();
+        var output = F32Array.create(accelerator, 21);
+        // The intermediate product rounds to one before the subtraction in Java.
+        output.array(19, 1.0f + 0x1.0p-23f);
+        output.array(20, 1.0f - 0x1.0p-23f);
+        accelerator.compute(cc -> runShaderVectorHelpers(cc, output));
+        float[] expected = {-4, -6, -7, -8, 11, 23, 35, 25, 29, 33, -1, 3, -2, 4, -4, -3, 5, -5, 7, 0};
+        for (int i = 0; i < expected.length; i++) {
+            assertEquals(expected[i], output.array(i), 0.0f);
+        }
     }
 
     @Reflect
