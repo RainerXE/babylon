@@ -203,7 +203,7 @@ public class RandShader   {
 
     @Reflect public static float hash(float seed) {
         // Return a "random" number based on the "seed"
-        return F32.fract(sin(seed) * 43758.5453f);
+        return F32.fract(ShaderMath.hashTrig(seed, 0) * 43758.5453f);
     }
 
     @Reflect public static vec2 hashPosition(float x) {
@@ -298,7 +298,7 @@ public class RandShader   {
 
             float seed = q.x();
             // Scale up with a big real number
-            float y = fract(sin(seed) * 43758.5453f) * 2.0f - 1.0f;
+            float y = hash(seed) * 2.0f - 1.0f;
             // this can be used as a pseudo-random value
             // These type of function, functions in which two inputs
             // that are close to each other (such as close q.x positions)

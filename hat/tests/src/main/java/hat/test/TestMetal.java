@@ -38,6 +38,7 @@ import hat.test.annotation.HatTest;
 import hat.test.exceptions.HATTestBackendNotSupported;
 import hat.types.BF16;
 import hat.types.F16;
+import hat.types.F32;
 import hat.types.Float2;
 import hat.types.Float4;
 import hat.types.Tensor;
@@ -210,6 +211,60 @@ public class TestMetal {
         float[] expected = {-4, -6, -7, -8, 11, 23, 35, 25, 29, 33, -1, 3, -2, 4, -4, -3, 5, -5, 7, 0};
         for (int i = 0; i < expected.length; i++) {
             assertEquals(expected[i], output.array(i), 0.0f);
+        }
+    }
+
+    @Reflect
+    private static void shaderMath(@MappableIface.RO Uniforms input, @MappableIface.RW F32Array output) {
+        float x = input.fragColor().x();
+        float y = input.fragColor().y();
+        float z = input.fragColor().z();
+        float w = input.fragColor().w();
+        var a = vec2.vec2(x, y);
+        var b = vec3.vec3(a, z);
+        var c = vec4.vec4(b, w);
+        output.array(0, vec2.dot(a, a));
+        output.array(1, vec3.dot(b, b));
+        output.array(2, vec4.dot(c, c));
+        output.array(3, vec2.length(a));
+        output.array(4, vec3.length(b));
+        output.array(5, vec4.length(c));
+        output.array(6, vec2.normalize(a).x());
+        output.array(7, vec3.normalize(b).z());
+        output.array(8, vec4.normalize(c).w());
+        output.array(9, vec3.normalize(vec3.vec3(w - w)).x());
+        output.array(10, F32.mix(x, y, z));
+        output.array(11, vec2.mix(a, vec2.vec2(y, x), z).y());
+        output.array(12, vec2.mix(a, vec2.vec2(y, x), vec2.vec2(z, w)).x());
+        output.array(13, F32.smoothstep(y, x, z));
+        output.array(14, F32.smoothstep(w, w, w));
+        output.array(15, vec2.smoothstep(vec2.vec2(y, w), vec2.vec2(x, w), vec2.vec2(z, w)).y());
+    }
+
+    @Reflect
+    private static void runShaderMath(ComputeContext cc, Uniforms input, F32Array output) {
+        cc.dispatchKernel(NDRange.of1D(1), () -> shaderMath(input, output));
+    }
+
+    @HatTest
+    @Reflect
+    public static void testShaderMath() {
+        var accelerator = accelerator();
+        var input = Uniforms.create(accelerator);
+        input.fragColor().x(2.0f);
+        input.fragColor().y(4.0f);
+        input.fragColor().z(2.5f);
+        input.fragColor().w(-3.0f);
+        var expected = F32Array.create(accelerator, 16);
+        var output = F32Array.create(accelerator, expected.length());
+        shaderMath(input, expected);
+        accelerator.compute(cc -> runShaderMath(cc, input, output));
+        for (int i = 0; i < expected.length(); i++) {
+            if (Float.isNaN(expected.array(i))) {
+                assertTrue(Float.isNaN(output.array(i)));
+            } else {
+                assertEquals(expected.array(i), output.array(i), 0.000001f);
+            }
         }
     }
 

@@ -1150,6 +1150,10 @@ public abstract class C99HATKernelBuilder<T extends C99HATKernelBuilder<T>> exte
         paren(_ -> cast(_ -> type(vectorType)).paren(_ -> arguments.run()));
     }
 
+    protected String shaderMathFunction(String name) {
+        return name;
+    }
+
     private VarTable.HATOpAttribute getDeviceRegion(CoreOp.VarOp varOp) {
         return varTable.getAttributeOrThrow(scopedCodeBuilderContext.funcOp().funcName(), varOp);
     }

@@ -35,6 +35,15 @@ java @.ffi-metal-test 'hat.test.TestMatMul#matrixMultiply2DRegisterTilingBFloat1
 java @.ffi-metal-test 'hat.test.TestMatMul#testMatrixMultiply2DTiling'
 ~~~
 
+The headless Shade checks compare the Java and Metal RGB buffers for Julia,
+Aces, Rand, Truchet, and Truchet2 at two resolutions and animation times.
+
+~~~sh
+java @.ffi-metal-example \
+  -cp 'examples/shade/target/test-classes:build/hat-example-shade-1.0.jar:build/hat-example-shared-1.0.jar:build/hat-core-1.0.jar:build/hat-optkl-1.0.jar:build/hat-backend-ffi-metal-1.0.jar' \
+  shade.shaders.ShadeChecks
+~~~
+
 The matmul example also has a regression check for the vectorized kernel.
 It checks signed inputs, repeated dispatches, and the output buffer boundary.
 

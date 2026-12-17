@@ -24,6 +24,7 @@
  */
 package hat.backend.ffi;
 
+import hat.buffer.Uniforms;
 import hat.callgraph.KernelCallGraph;
 import hat.codebuilders.C99HATKernelBuilder;
 import hat.codetypes.TileType;
@@ -42,12 +43,17 @@ import optkl.OpHelper;
 import optkl.OpHelper.Invoke;
 import optkl.codebuilders.ScopedCodeBuilderContext;
 
+import java.util.Arrays;
 import java.util.List;
 import java.util.function.Consumer;
 
 final class MetalHATKernelBuilder extends C99HATKernelBuilder<MetalHATKernelBuilder> {
+    private final boolean useShaderMath;
+
     MetalHATKernelBuilder(KernelCallGraph graph) {
         super(graph, new ScopedCodeBuilderContext(graph.lookup(), graph.callDag.entryPoint.funcOp()));
+        useShaderMath = Arrays.stream(graph.callDag.entryPoint.method().getParameterTypes())
+                .anyMatch(Uniforms.class::isAssignableFrom);
     }
 
     @Override
@@ -99,11 +105,49 @@ final class MetalHATKernelBuilder extends C99HATKernelBuilder<MetalHATKernelBuil
                 }
 
                 """)
-                // Java rounds the intermediate result of shader multiply-add expressions.
-                .when(!useS16Types() && !kernelCallGraph.accessedVecClasses.isEmpty(), _ -> emitText("""
+                .when(useShaderMath, _ -> emitText("""
+                        #pragma METAL fp math_mode(safe)
                         #pragma METAL fp contract(off)
 
+                        // Keep the order and intermediate rounding of the Java shader vector methods.
+                        inline float hat_shader_dot(float2 a, float2 b) {
+                            return a.x * b.x + a.y * b.y;
+                        }
+
+                        inline float hat_shader_dot(float3 a, float3 b) {
+                            return a.x * b.x + a.y * b.y + a.z * b.z;
+                        }
+
+                        inline float hat_shader_dot(float4 a, float4 b) {
+                            return a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w;
+                        }
+
+                        template<typename V>
+                        inline float hat_shader_length(V v) {
+                            return precise::sqrt(hat_shader_dot(v, v));
+                        }
+
+                        template<typename V>
+                        inline V hat_shader_normalize(V v) {
+                            float squared = hat_shader_dot(v, v);
+                            return squared > 0.0f ? v * (1.0f / precise::sqrt(squared)) : V(0.0f);
+                        }
+
+                        template<typename V, typename T>
+                        inline V hat_shader_mix(V start, V end, T t) {
+                            return start * (T(1.0f) - t) + end * t;
+                        }
+
+                        template<typename T>
+                        inline T hat_shader_smoothstep(T edge0, T edge1, T value) {
+                            T t = (value - edge0) / (edge1 - edge0);
+                            t = select(clamp(t, T(0.0f), T(1.0f)), t, isnan(t));
+                            return t * t * (T(3.0f) - T(2.0f) * t);
+                        }
+
                         """))
+                .when(!useShaderMath && !useS16Types() && !kernelCallGraph.accessedVecClasses.isEmpty(),
+                        _ -> emitText("#pragma METAL fp contract(off)\n\n"))
                 .when(useTensors(), _ -> emitText("""
                         #include <metal_simdgroup_matrix>
 
@@ -278,6 +322,18 @@ final class MetalHATKernelBuilder extends C99HATKernelBuilder<MetalHATKernelBuil
     @Override
     protected void shaderVectorConstructor(String vectorType, Runnable arguments) {
         type(vectorType).paren(_ -> arguments.run());
+    }
+
+    @Override
+    protected String shaderMathFunction(String name) {
+        if (!useShaderMath) {
+            return name;
+        }
+        return switch (name) {
+            case "dot", "length", "normalize", "mix", "smoothstep" -> "hat_shader_" + name;
+            case "sqrt", "sin", "cos", "pow", "exp", "log", "atan", "atan2" -> "precise::" + name;
+            default -> name;
+        };
     }
 
     @Override

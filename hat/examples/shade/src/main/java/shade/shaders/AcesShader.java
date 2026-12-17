@@ -113,7 +113,7 @@ public class AcesShader  {
         vec3 v = mul(color, m1);
         vec3 a = sub(mul(v, add(v, 0.0245786f)), 0.000090537f);
         vec3 b = add(mul(v, add(mul(0.983729f, v), 0.4329510f)), 0.238081f);
-        return clamp(pow(mul(div(a, b), m2), 1.0f / 2.2f), 0f, 1f);
+        return pow(clamp(mul(div(a, b), m2), 0f, 1f), 1.0f / 2.2f);
     }
 
     @Reflect public static vec4 mainImage(Uniforms uniforms, vec4 fragColor, vec2 fragCoord) {

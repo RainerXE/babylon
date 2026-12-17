@@ -27,38 +27,36 @@ package shade;
 import hat.Accelerator;
 import hat.ComputeContext;
 import hat.Accelerator.Compute;
-
-import static hat.KernelContext.*;
 import hat.NDRange;
+
 import hat.backend.Backend;
 import hat.buffer.F32Array;
 import hat.buffer.Uniforms;
-import hat.types.vec2;
-import static hat.types.vec2.vec2;
-
-import hat.types.vec4;
 import jdk.incubator.code.Reflect;
 import optkl.ifacemapper.MappableIface;
 import shade.shaders.JuliaShader;
 
 import java.lang.invoke.MethodHandles;
 
-import static hat.types.vec4.vec4;
-
 public class Main {
 
     @Reflect
-    public static void penumbra( @MappableIface.RO Uniforms uniforms, @MappableIface.RW F32Array f32Array) {
-        int width = (int) uniforms.iResolution().x();
-        var fragColor = JuliaShader.mainImage(uniforms, vec4.vec4(0f), vec2.vec2((float)(GIX() % width), (float)(GIX() / width)));
-        f32Array.array(GIX() * 3, fragColor.x());
-        f32Array.array(GIX() * 3+1, fragColor.y());
-        f32Array.array(GIX() * 3+2, fragColor.z());
+    public static void penumbra(@MappableIface.RO Uniforms uniforms, @MappableIface.RW F32Array image,
+                                float zoom, float centerOffset, float constantOffset, int yOrigin, int yStep) {
+        JuliaShader.renderJulia(uniforms, image, zoom, centerOffset, constantOffset, yOrigin, yStep);
     }
 
     @Reflect
-    public static void compute(final ComputeContext computeContext, @MappableIface.RO Uniforms uniforms, @MappableIface.RO F32Array image, int width, int height) {
-        computeContext.dispatchKernel(NDRange.of1D(width * height),() -> penumbra( uniforms, image));
+    public static void compute(ComputeContext computeContext, @MappableIface.RO Uniforms uniforms,
+                               @MappableIface.RW F32Array image, int width, int height) {
+        var frame = JuliaShader.frame(uniforms.iTime());
+        float zoom = frame.x();
+        float centerOffset = frame.y();
+        float constantOffset = frame.z();
+        int yOrigin = 0;
+        int yStep = 1;
+        computeContext.dispatchKernel(NDRange.of1D(width * height),
+                () -> penumbra(uniforms, image, zoom, centerOffset, constantOffset, yOrigin, yStep));
     }
 
     public static void update(  Accelerator acc, Uniforms uniforms, F32Array f32Array, int width, int height) {

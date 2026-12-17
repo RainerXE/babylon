@@ -106,10 +106,6 @@ public class C99VecAndMatHandler {
         );
     }
 
-    public static <T extends C99HATKernelBuilder<T>> void nameAndArgs(OpHelper.Invoke invoke, C99HATKernelBuilder<T> bldr) {
-        nameAndArgs(invoke, invoke.name(), bldr);
-    }
-
     public static <T extends C99HATKernelBuilder<T>> void mangledNameAndArgs(OpHelper.Invoke invoke, C99HATKernelBuilder<T> bldr) {
         nameAndArgs(invoke, mangledName(invoke), bldr);
     }
@@ -127,16 +123,10 @@ public class C99VecAndMatHandler {
             case "fract" -> //opencl 's fract wants a ptr as the second arg where it returns fract value.  So we implement our own
                     bldr.paren(_ -> bldr.recurse(invoke.opFromFirstOperandOrNull()).sub().funcName("floor")
                             .paren(_ -> bldr.recurse(invoke.opFromFirstOperandOrNull())));
-            case "atan" -> {
-                if (invoke.operandCount() > 1) { // atan -> atan2
-                    nameAndArgs(invoke, invoke.name() + "2", bldr);  // atan(l,r) ->atan2(l,r)
-                } else {
-                    nameAndArgs(invoke, bldr); // atan(v)->atan(v)
-                }
-            }
+            case "atan" -> nameAndArgs(invoke, bldr.shaderMathFunction(invoke.operandCount() > 1 ? "atan2" : "atan"), bldr);
             case "inversesqrt" -> nameAndArgs(invoke, "rsqrt", bldr);// inversesqrt(...)->rsqrt(...)
             case "cos", "sqrt", "sin", "exp", "pow", "min", "max", "log", "smoothstep", "clamp", "floor", "step",
-                 "mix" -> nameAndArgs(invoke, bldr); // asis!
+                 "mix" -> nameAndArgs(invoke, bldr.shaderMathFunction(invoke.name()), bldr);
             case "abs" -> nameAndArgs(invoke, "fabs", bldr);// abs(...)->fabs(...)
             case "mod" -> mangledNameAndArgs(invoke, bldr); //mod(...) -> float_mod_float_float(...)
             case "round" -> handleRoundInvoke(bldr, invoke);
@@ -204,9 +194,7 @@ public class C99VecAndMatHandler {
         } else if (invoke.named("round")) {
             handleRoundInvoke(bldr, invoke);
         } else if (invoke.nameMatchesRegex("(dot|length|max|mix|min|smoothstep|step|normalize|clamp|pow|cross|distance|floor|fract|sin|cos|abs)")) {
-            bldr.funcName(invoke.op()).paren(_ ->
-                    bldr.sep(invoke.op().operands(), _ -> bldr.csp(), v -> bldr.recurse(v.asResult().op()))
-            );
+            nameAndArgs(invoke, bldr.shaderMathFunction(invoke.name()), bldr);
         } else {
             StringBuilder stringBuilder = new StringBuilder("For vec types we need to IMPLEMENT " + invoke.refType() + ":" + invoke.name() + "(");
             invoke.op().operands().forEach(o -> stringBuilder.append(" " + o.asResult().type()));
@@ -296,7 +284,7 @@ public class C99VecAndMatHandler {
 
         genFunc(builder, "vec3", "reflect", "vec3", "vec3", _ ->
                 builder.returnKeyword().sp().id("l").sp().minus().id("r").sp().mul().sp()
-                        .funcName("dot").paren(_ -> builder.id("r").csp().id("l"))
+                        .funcName(builder.shaderMathFunction("dot")).paren(_ -> builder.id("r").csp().id("l"))
                         .sp().mul().floatConst(2).semicolon());
     }
 

@@ -72,7 +72,11 @@ public class Truchet2Shader  {
     static final float  SuperQuadPower=8f;
     static final float   Fisheye =5f;
     @Reflect
-    public static  float rand(vec3 r) { return fract(sin(dot(vec2(r.x(),r.y()),vec2(1.38984f*sin(r.z()),1.13233f*cos(r.z()))))*653758.5453f); }
+    public static float rand(vec3 r) {
+        float x = 1.38984f * ShaderMath.hashTrig(r.z(), 0);
+        float y = 1.13233f * ShaderMath.hashTrig(r.z(), 1);
+        return fract(ShaderMath.hashTrig(r.x() * x + r.y() * y, 0) * 653758.5453f);
+    }
     @Reflect public static    float truchetarc(vec3 pos) {
         float r=length(vec2(pos.x(), pos.y()));
         return pow(pow(abs(r-.5f),SuperQuadPower)+pow(abs(pos.z()-0.5f),SuperQuadPower),1.0f/SuperQuadPower)-Thickness;

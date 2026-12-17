@@ -87,8 +87,8 @@ public class TruchetShader  {
     }
 
     @Reflect public static float hash21(vec2 a) {
-        // return fract(sin(dot(a,vec2(27.69,32.58)))*43758.53);
-        return fract(sin(dot(a, vec2(27.69f, 32.58f))) * 43758.53f);
+        float angle = a.x() * 27.69f + a.y() * 32.58f;
+        return fract(ShaderMath.hashTrig(angle, 0) * 43758.53f);
     }
 
     @Reflect public static  float box(vec2 p, vec2 b) {
@@ -178,7 +178,11 @@ public class TruchetShader  {
         // Original.
         //uv = vec2(log(length(uv)), atan(uv.y, uv.x))*8./6.2831853;
 
-        uv = vec2(log(length(uv)), F32.atan(uv.y(), uv.x()) * 6f / (PIx2));
+        float radius = length(uv);
+        if (radius == 0.0f) {
+            return vec4(0.0f);
+        }
+        uv = vec2(log(radius), F32.atan(uv.y(), uv.x()) * 6f / PIx2);
 
         float scale = 8f;
         for (float i = 0f; i < 4f; i++) {

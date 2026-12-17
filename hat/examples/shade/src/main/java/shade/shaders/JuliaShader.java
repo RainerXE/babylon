@@ -141,13 +141,24 @@ void mainImage( out vec4 fragColor, in vec2 fragCoord )
  */
 
     @Reflect
-    public static float calc(vec2 fres , float ftime, vec2 p) {
-        // non p dependent
-        float ltime = 0.5f-0.5f* F32.cos(ftime*0.06f);
-        float zoom = F32.pow( 0.9f, 50.0f*ltime );
-        vec2  cen = add(vec2.vec2( 0.2655f,0.301f ), zoom*0.8f*F32.cos(4.0f+2.0f*ltime));
+    public static vec3 frame(float time) {
+        float ltime = 0.5f - 0.5f * F32.cos(time * 0.06f);
+        float zoom = F32.pow(0.9f, 50.0f * ltime);
+        float centerOffset = zoom * 0.8f * F32.cos(4.0f + 2.0f * ltime);
+        float constantOffset = 0.045f * zoom * (1.0f - ltime * 0.5f);
+        return vec3.vec3(zoom, centerOffset, constantOffset);
+    }
 
-        vec2 c = sub(vec2.vec2( -0.745f, 0.186f ) , 0.045f*zoom*(1.0f-ltime*0.5f));
+    @Reflect
+    public static float calc(vec2 fres, float ftime, vec2 p) {
+        var frame = frame(ftime);
+        var center = add(vec2.vec2(0.2655f, 0.301f), frame.y());
+        var c = sub(vec2.vec2(-0.745f, 0.186f), frame.z());
+        return calc(fres, frame.x(), center, c, p);
+    }
+
+    @Reflect
+    public static float calc(vec2 fres, float zoom, vec2 cen, vec2 c, vec2 p) {
 
 /*
    p = (2.0*p-iResolution.xy)/iResolution.y;
@@ -182,14 +193,22 @@ void mainImage( out vec4 fragColor, in vec2 fragCoord )
 
 
     @Reflect public static vec4 createPixel(vec2 fres, float ftime, vec2 fmouse, vec2 fragCoord){
+        var frame = frame(ftime);
+        return createPixel(fres, frame.x(), frame.y(), frame.z(), fragCoord);
+    }
+
+    @Reflect
+    public static vec4 createPixel(vec2 fres, float zoom, float centerOffset, float constantOffset, vec2 fragCoord) {
+        var center = add(vec2.vec2(0.2655f, 0.301f), centerOffset);
+        var c = sub(vec2.vec2(-0.745f, 0.186f), constantOffset);
 
         final int AA = 2;
         float scol = 0.0f;
         for( int j=0; j<AA; j++ )
             for( int i=0; i<AA; i++ ) {
                 vec2 of = add(-0.5f, div(vec2.vec2( (float)i, (float)j ),(float)AA));
-                var c = vec2.add(fragCoord,of);
-                scol += calc(fres, ftime,c);
+                var sample = vec2.add(fragCoord,of);
+                scol += calc(fres, zoom, center, c, sample);
             }
         scol/=(float)AA*AA;
 
@@ -209,18 +228,30 @@ void mainImage( out vec4 fragColor, in vec2 fragCoord )
     }
 
     @Reflect
-    public static void penumbra( @MappableIface.RO Uniforms uniforms, @MappableIface.RW F32Array f32Array) {
+    public static void renderJulia(@MappableIface.RO Uniforms uniforms, @MappableIface.RW F32Array f32Array,
+                                   float zoom, float centerOffset, float constantOffset, int yOrigin, int yStep) {
         int width = (int) uniforms.iResolution().x();
-        int height = (int) uniforms.iResolution().y();
-        var fragColor = mainImage(uniforms, vec4.vec4(0f), vec2.vec2((float)(GIX() % width), (float)(height-(GIX() / width))));
+        var fres = vec2.vec2(uniforms.iResolution().x(), uniforms.iResolution().y());
+        var coord = vec2.vec2((float) (GIX() % width), (float) (yOrigin + yStep * (GIX() / width)));
+        var fragColor = createPixel(fres, zoom, centerOffset, constantOffset, coord);
         f32Array.array(GIX() * 3, fragColor.x());
         f32Array.array(GIX() * 3+1, fragColor.y());
         f32Array.array(GIX() * 3+2, fragColor.z());
     }
 
     @Reflect
-    static public void compute(final ComputeContext computeContext, @MappableIface.RO Uniforms uniforms, @MappableIface.RO F32Array image, int width, int height) {
-        computeContext.dispatchKernel(NDRange.of1D(width * height),  () -> penumbra( uniforms, image));
+    static public void compute(final ComputeContext computeContext, @MappableIface.RO Uniforms uniforms,
+                               @MappableIface.RW F32Array image, int width, int height) {
+        // Compute the frame constants on the host. A one-ULP difference in zoom
+        // can change the number of Julia iterations at the fractal boundary.
+        var frame = frame(uniforms.iTime());
+        float zoom = frame.x();
+        float centerOffset = frame.y();
+        float constantOffset = frame.z();
+        int yOrigin = (int) uniforms.iResolution().y();
+        int yStep = -1;
+        computeContext.dispatchKernel(NDRange.of1D(width * height),
+                () -> renderJulia(uniforms, image, zoom, centerOffset, constantOffset, yOrigin, yStep));
     }
 
     public static void update(  Accelerator acc, Uniforms uniforms, F32Array f32Array, int width, int height) {
