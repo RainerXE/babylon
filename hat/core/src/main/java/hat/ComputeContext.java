@@ -24,6 +24,8 @@
  */
 package hat;
 
+import hat.backend.Backend;
+
 import hat.buffer.DispatchContext;
 import optkl.OpHelper;
 import optkl.ifacemapper.Buffer;
@@ -215,7 +217,9 @@ public class ComputeContext implements ArenaAndLookupCarrier, BufferTracker {
             this.kernelType = kernelType;
         }
 
-        private void dispatch(Map<Op.Location, Map<SpecializationKey, KernelCallSite>> kernelCallSiteCache, MethodHandles.Lookup lookup, ComputeCallGraph computeCallGraph, Accelerator accelerator, NDRange ndRange, int repetitions) {
+        private Backend.KernelLaunch prepare(Map<Op.Location, Map<SpecializationKey, KernelCallSite>> kernelCallSiteCache,
+                                             MethodHandles.Lookup lookup, ComputeCallGraph computeCallGraph,
+                                             NDRange ndRange) {
             Quoted<JavaOp.LambdaOp> quoted = Op.ofLambda(kernelType).orElseThrow();
             JavaOp.LambdaOp lambdaOp = quoted.op();
             var location = quoted.op().location();
@@ -262,18 +266,7 @@ public class ComputeContext implements ArenaAndLookupCarrier, BufferTracker {
             Object[] dispatchContextAndArgs = new Object[kernelCallSite.capturedArgs.length + 1];
             dispatchContextAndArgs[0] = kernelCallSite.dispatchContext;
             System.arraycopy(kernelCallSite.capturedArgs(), 0, dispatchContextAndArgs, 1, kernelCallSite.capturedArgs().length);
-            if (kernelType instanceof Kernel) {
-                if (repetitions == 1) {
-                    accelerator.backend.dispatchKernel(kernelCallSite.kernelCallGraph(), ndRange, dispatchContextAndArgs);
-                } else {
-                    accelerator.backend.dispatchKernelRepeated(kernelCallSite.kernelCallGraph(), ndRange,
-                            dispatchContextAndArgs, repetitions);
-                }
-            } else if (kernelType instanceof TileKernel) {
-                accelerator.backend.dispatchTile(kernelCallSite.kernelCallGraph(), ndRange, dispatchContextAndArgs);
-            } else {
-                throw new IllegalStateException("Unknown KernelType: "  + kernelType.getClass());
-            }
+            return new Backend.KernelLaunch(kernelCallSite.kernelCallGraph(), ndRange, dispatchContextAndArgs);
         }
     }
 
@@ -302,7 +295,31 @@ public class ComputeContext implements ArenaAndLookupCarrier, BufferTracker {
             throw new IllegalArgumentException("Kernel repeat count must be positive");
         }
         Dispatcher dispatcher = new Dispatcher(kernel);
-        dispatcher.dispatch(kernelCallSiteCache, lookup(), computeCallGraph, accelerator, ndRange, repetitions);
+        var launch = dispatcher.prepare(kernelCallSiteCache, lookup(), computeCallGraph, ndRange);
+        if (repetitions == 1) {
+            accelerator.backend.dispatchKernel(launch.graph(), launch.range(), launch.arguments());
+        } else {
+            accelerator.backend.dispatchKernelRepeated(launch.graph(), launch.range(), launch.arguments(), repetitions);
+        }
+    }
+
+    /** A single launch in a kernel batch, with its own range and captured arguments. */
+    public record KernelDispatch(NDRange range, Kernel kernel) { }
+
+    /**
+     * Dispatches the listed kernels in order. Each launch uses its own range and captured
+     * arguments. A backend may submit them together. Host access observes the usual
+     * backend synchronization rules after the batch.
+     *
+     * @param dispatches the launches to submit
+     */
+    public void dispatchKernelBatch(List<KernelDispatch> dispatches) {
+        var launches = new ArrayList<Backend.KernelLaunch>(dispatches.size());
+        for (var dispatch : dispatches) {
+            launches.add(new Dispatcher(dispatch.kernel()).prepare(kernelCallSiteCache, lookup(), computeCallGraph,
+                    dispatch.range()));
+        }
+        accelerator.backend.dispatchKernelBatch(launches);
     }
 
     /**
@@ -313,7 +330,8 @@ public class ComputeContext implements ArenaAndLookupCarrier, BufferTracker {
      */
     public void dispatchTile(NDRange ndRange, TileKernel tileKernel) {
         Dispatcher dispatcher = new Dispatcher(tileKernel);
-        dispatcher.dispatch(kernelCallSiteCache, lookup(), computeCallGraph, accelerator, ndRange, 1);
+        var launch = dispatcher.prepare(kernelCallSiteCache, lookup(), computeCallGraph, ndRange);
+        accelerator.backend.dispatchTile(launch.graph(), launch.range(), launch.arguments());
     }
 
     @Override

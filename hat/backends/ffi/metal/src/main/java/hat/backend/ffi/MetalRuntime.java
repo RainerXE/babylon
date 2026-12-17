@@ -57,6 +57,11 @@ final class MetalRuntime {
     private static final MethodHandle RELEASE_KERNEL = bind("release_kernel", FunctionDescriptor.ofVoid(ADDRESS));
     private static final MethodHandle DISPATCH = bind("dispatch_repeated",
             FunctionDescriptor.of(JAVA_BOOLEAN, ADDRESS, ADDRESS, JAVA_INT));
+    private static final MethodHandle BEGIN_BATCH = bind("begin_batch", FunctionDescriptor.of(ADDRESS, ADDRESS));
+    private static final MethodHandle APPEND_BATCH = bind("append_batch",
+            FunctionDescriptor.of(JAVA_BOOLEAN, ADDRESS, ADDRESS, ADDRESS));
+    private static final MethodHandle SUBMIT_BATCH = bind("submit_batch", FunctionDescriptor.of(JAVA_BOOLEAN, ADDRESS));
+    private static final MethodHandle RELEASE_BATCH = bind("release_batch", FunctionDescriptor.ofVoid(ADDRESS));
     private static final MethodHandle LAST_ERROR = bind("last_error", FunctionDescriptor.of(ADDRESS));
 
     private final Arena lifetime;
@@ -141,6 +146,44 @@ final class MetalRuntime {
             throw e;
         } catch (Throwable e) {
             throw new IllegalStateException("Metal kernel dispatch failed", e);
+        }
+    }
+
+    MemorySegment beginBatch(Arena owner) {
+        try {
+            var handle = (MemorySegment) BEGIN_BATCH.invokeExact(device);
+            if (handle.equals(MemorySegment.NULL)) {
+                throw failure();
+            }
+            return adopt(handle, 0, owner, RELEASE_BATCH);
+        } catch (RuntimeException | Error e) {
+            throw e;
+        } catch (Throwable e) {
+            throw new IllegalStateException("Metal batch creation failed", e);
+        }
+    }
+
+    void appendBatch(MemorySegment batch, MemorySegment kernel, MemorySegment arguments) {
+        try {
+            if (!(boolean) APPEND_BATCH.invokeExact(batch, kernel, arguments)) {
+                throw failure();
+            }
+        } catch (RuntimeException | Error e) {
+            throw e;
+        } catch (Throwable e) {
+            throw new IllegalStateException("Metal batch encoding failed", e);
+        }
+    }
+
+    void submitBatch(MemorySegment batch) {
+        try {
+            if (!(boolean) SUBMIT_BATCH.invokeExact(batch)) {
+                throw failure();
+            }
+        } catch (RuntimeException | Error e) {
+            throw e;
+        } catch (Throwable e) {
+            throw new IllegalStateException("Metal batch submission failed", e);
         }
     }
 

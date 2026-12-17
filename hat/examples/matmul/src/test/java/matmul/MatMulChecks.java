@@ -58,7 +58,46 @@ public class MatMulChecks {
                     checkSimdGroupMatMul(tensorAccelerator, size, true, bfloat);
                 }
             }
+            checkIndependentMatMul(tensorAccelerator, 24, false);
+            checkIndependentMatMul(tensorAccelerator, 40, true);
             IO.println("FP16 and BF16 SIMD-group MatMul matched the CPU reference on Metal");
+        }
+    }
+
+    @Reflect
+    private static void checkIndependentMatMul(Accelerator accelerator, int size, boolean blocked) {
+        int elements = size * size;
+        var halfLeft = F16Array.create(accelerator, elements);
+        var halfRight = F16Array.create(accelerator, elements);
+        var bfloatLeft = BF16Array.create(accelerator, elements);
+        var bfloatRight = BF16Array.create(accelerator, elements);
+        var left = new Object[]{halfLeft, bfloatLeft};
+        var right = new Object[]{halfRight, bfloatRight};
+        var outputs = new F32Array[]{F32Array.create(accelerator, elements + 1), F32Array.create(accelerator, elements + 1)};
+        for (int i = 0; i < elements; i++) {
+            boolean diagonal = i / size == i % size;
+            halfLeft.array(i).value(F16.of(i % 11 - 5).value());
+            halfRight.array(i).value(F16.of(diagonal ? 2 : 0).value());
+            bfloatLeft.array(i).value(BF16.of(i % 7 - 3).value());
+            bfloatRight.array(i).value(BF16.of(diagonal ? -3 : 0).value());
+        }
+        var range = SimdGroupMatMul.dispatchRange(size, blocked);
+        for (boolean serial : new boolean[]{false, true}) {
+            for (var output : outputs) {
+                for (int i = 0; i <= elements; i++) {
+                    output.array(i, Float.NaN);
+                }
+            }
+            accelerator.compute((@Reflect Compute) cc ->
+                    SimdGroupMatMul.dispatchIndependent(cc, left, right, outputs, size, range, blocked, serial));
+            for (int i = 0; i < elements; i++) {
+                if (outputs[0].array(i) != 2 * (i % 11 - 5) || outputs[1].array(i) != -3 * (i % 7 - 3)) {
+                    throw new AssertionError("Wrong mixed-precision batch result at " + i);
+                }
+            }
+            if (!Float.isNaN(outputs[0].array(elements)) || !Float.isNaN(outputs[1].array(elements))) {
+                throw new AssertionError("Independent SIMD-group batch overwrote an output tail");
+            }
         }
     }
 

@@ -105,6 +105,16 @@ public  abstract class Backend implements ArenaAndLookupCarrier {
 
     public abstract void dispatchKernel(KernelCallGraph kernelCallGraph, NDRange ndRange, Object[] args);
 
+    /** A reflected kernel dispatch prepared by the compute context. */
+    public record KernelLaunch(KernelCallGraph graph, NDRange range, Object[] arguments) { }
+
+    /** Dispatches each prepared launch in order. Backends may batch the submissions. */
+    public void dispatchKernelBatch(List<KernelLaunch> launches) {
+        for (var launch : launches) {
+            dispatchKernel(launch.graph(), launch.range(), launch.arguments());
+        }
+    }
+
     /** Dispatches the same kernel and arguments in order. Backends may batch the submissions. */
     public void dispatchKernelRepeated(KernelCallGraph kernelCallGraph, NDRange ndRange, Object[] args, int repetitions) {
         if (repetitions <= 0) {

@@ -92,6 +92,22 @@ waits once for the batch. Shared writes are visible on return, and staged
 buffers are copied back after the final launch. Other backends can execute the
 repetitions through their regular dispatch path.
 
+Add `--independent-buffers` to give each matmul in the batch its own input and
+output buffers. `--mixed-precision` alternates FP16 and BF16 matmuls in that
+batch. Use `--serial` with `--independent-buffers` to time the same matmuls with
+one submission per launch. With `--check`, the demo verifies every output.
+
+~~~sh
+java @.ffi-metal-example matmul.Main --kernel=2DSIMDGROUP_FP16 --size=128 \
+  --batch-size=8 --independent-buffers --mixed-precision --iterations=26 --check
+~~~
+
+`ComputeContext.dispatchKernelBatch` accepts a list of launches, each with its
+own kernel, range, and captured arguments. Metal encodes those launches in a
+single serial command buffer. Each staged buffer keeps the same Metal
+allocation throughout the batch, and staged outputs are copied back on
+completion. Other backends submit each launch through their regular path.
+
 Run the Java native-runtime and code generation checks after packaging.
 
 ~~~sh

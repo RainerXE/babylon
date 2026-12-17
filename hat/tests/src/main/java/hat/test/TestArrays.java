@@ -37,6 +37,7 @@ import hat.test.exceptions.HATAsserts;
 import jdk.incubator.code.Reflect;
 
 import java.lang.invoke.MethodHandles;
+import java.util.List;
 import java.util.Random;
 
 public class TestArrays {
@@ -69,6 +70,33 @@ public class TestArrays {
     @Reflect
     private static void repeatAdvance(ComputeContext cc, S32Array array, int repetitions) {
         cc.dispatchKernel(NDRange.of1D(64, 16), repetitions, () -> advance(array));
+    }
+
+    @Reflect
+    private static void batchAdvance(ComputeContext cc, S32Array first, S32Array second) {
+        cc.dispatchKernelBatch(List.of());
+        cc.dispatchKernelBatch(List.of(
+                new ComputeContext.KernelDispatch(NDRange.of1D(48, 16), () -> advance(first)),
+                new ComputeContext.KernelDispatch(NDRange.of1D(32, 16), () -> advance(second)),
+                new ComputeContext.KernelDispatch(NDRange.of1D(16, 16), () -> advance(first))));
+    }
+
+    @HatTest
+    @Reflect
+    public static void testIndependentDispatchBatch() {
+        var accelerator = new Accelerator(MethodHandles.lookup(), Backend.FIRST);
+        var first = S32Array.create(accelerator, 65);
+        var second = S32Array.create(accelerator, 65);
+        first.fill(i -> i);
+        second.fill(i -> i + 10);
+        accelerator.compute(cc -> batchAdvance(cc, first, second));
+        for (int i = 0; i < 65; i++) {
+            int expected = i;
+            if (i < 48) expected = expected * 2 + 3;
+            if (i < 16) expected = expected * 2 + 3;
+            HATAsserts.assertEquals(expected, first.array(i));
+            HATAsserts.assertEquals(i < 32 ? 2 * (i + 10) + 3 : i + 10, second.array(i));
+        }
     }
 
     @HatTest

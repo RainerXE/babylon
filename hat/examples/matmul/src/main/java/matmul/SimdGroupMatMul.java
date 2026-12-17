@@ -40,6 +40,7 @@ import jdk.incubator.code.Reflect;
 
 import java.lang.invoke.MethodHandles;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Random;
 
@@ -323,6 +324,38 @@ final class SimdGroupMatMul {
         }
     }
 
+    @Reflect
+    static void dispatchIndependent(ComputeContext cc, Object[] left, Object[] right, F32Array[] outputs,
+                                    int size, NDRange range, boolean blocked, boolean serial) {
+        var launches = new ArrayList<ComputeContext.KernelDispatch>(outputs.length);
+        for (int i = 0; i < outputs.length; i++) {
+            F32Array output = outputs[i];
+            if (left[i] instanceof BF16Array a) {
+                BF16Array b = (BF16Array) right[i];
+                if (blocked) {
+                    launches.add(new ComputeContext.KernelDispatch(range, () -> multiplyBFloatBlocked(a, b, output, size)));
+                } else {
+                    launches.add(new ComputeContext.KernelDispatch(range, () -> multiplyBFloat(a, b, output, size)));
+                }
+            } else {
+                F16Array a = (F16Array) left[i];
+                F16Array b = (F16Array) right[i];
+                if (blocked) {
+                    launches.add(new ComputeContext.KernelDispatch(range, () -> multiplyHalfBlocked(a, b, output, size)));
+                } else {
+                    launches.add(new ComputeContext.KernelDispatch(range, () -> multiplyHalf(a, b, output, size)));
+                }
+            }
+        }
+        if (serial) {
+            for (var launch : launches) {
+                cc.dispatchKernel(launch.range(), launch.kernel());
+            }
+        } else {
+            cc.dispatchKernelBatch(launches);
+        }
+    }
+
     static NDRange dispatchRange(int size, boolean blocked) {
         int tile = blocked ? BLOCK_SIZE : TILE_SIZE;
         int grid = Math.ceilDiv(size, tile) * tile;
@@ -351,6 +384,14 @@ final class SimdGroupMatMul {
             throw new IllegalArgumentException("SIMD-group matmul requires a positive size divisible by 8 and at least one iteration");
         }
 
+        var flags = Arrays.asList(args);
+        boolean independent = flags.contains("--independent-buffers");
+        boolean serial = flags.contains("--serial");
+        boolean mixed = flags.contains("--mixed-precision");
+        if ((mixed || serial) && !independent) {
+            throw new IllegalArgumentException("--serial and --mixed-precision require --independent-buffers");
+        }
+        int jobs = independent ? repetitions : 1;
         int elements = Math.multiplyExact(size, size);
         var accelerator = new Accelerator(MethodHandles.lookup(), Backend.FIRST);
         if (!accelerator.backend.getName().equals("hat.backend.ffi.MetalBackend")) {
@@ -359,41 +400,65 @@ final class SimdGroupMatMul {
 
         boolean blocked = size >= BLOCKED_MIN_SIZE;
         var range = dispatchRange(size, blocked);
-        var output = F32Array.create(accelerator, elements);
+        var outputs = new F32Array[jobs];
+        var left = new Object[jobs];
+        var right = new Object[jobs];
         var random = new Random(19);
         var hostLeft = new float[elements];
         var hostRight = new float[elements];
-        Compute dispatch;
-        if (bfloat) {
-            var left = BF16Array.create(accelerator, elements);
-            var right = BF16Array.create(accelerator, elements);
-            for (int i = 0; i < elements; i++) {
-                BF16 a = BF16.of(random.nextFloat() - 0.5f);
-                BF16 b = BF16.of(random.nextFloat() - 0.5f);
-                left.array(i).value(a.value());
-                right.array(i).value(b.value());
-                hostLeft[i] = BF16.bfloat162float(a);
-                hostRight[i] = BF16.bfloat162float(b);
+        var references = options.checkResult() ? new float[jobs][] : null;
+        for (int job = 0; job < jobs; job++) {
+            outputs[job] = F32Array.create(accelerator, elements);
+            boolean useBFloat = bfloat ^ (mixed && job % 2 != 0);
+            if (useBFloat) {
+                var a = BF16Array.create(accelerator, elements);
+                var b = BF16Array.create(accelerator, elements);
+                for (int i = 0; i < elements; i++) {
+                    BF16 x = BF16.of(random.nextFloat() - 0.5f);
+                    BF16 y = BF16.of(random.nextFloat() - 0.5f);
+                    a.array(i).value(x.value());
+                    b.array(i).value(y.value());
+                    hostLeft[i] = BF16.bfloat162float(x);
+                    hostRight[i] = BF16.bfloat162float(y);
+                }
+                left[job] = a;
+                right[job] = b;
+            } else {
+                var a = F16Array.create(accelerator, elements);
+                var b = F16Array.create(accelerator, elements);
+                for (int i = 0; i < elements; i++) {
+                    F16 x = F16.of(random.nextFloat() - 0.5f);
+                    F16 y = F16.of(random.nextFloat() - 0.5f);
+                    a.array(i).value(x.value());
+                    b.array(i).value(y.value());
+                    hostLeft[i] = F16.f16ToFloat(x);
+                    hostRight[i] = F16.f16ToFloat(y);
+                }
+                left[job] = a;
+                right[job] = b;
             }
-            dispatch = (@Reflect Compute) cc -> dispatchBFloat(cc, left, right, output, size, range, blocked, repetitions);
-        } else {
-            var left = F16Array.create(accelerator, elements);
-            var right = F16Array.create(accelerator, elements);
-            for (int i = 0; i < elements; i++) {
-                F16 a = F16.of(random.nextFloat() - 0.5f);
-                F16 b = F16.of(random.nextFloat() - 0.5f);
-                left.array(i).value(a.value());
-                right.array(i).value(b.value());
-                hostLeft[i] = F16.f16ToFloat(a);
-                hostRight[i] = F16.f16ToFloat(b);
+            if (references != null) {
+                references[job] = referenceProduct(hostLeft, hostRight, size);
             }
-            dispatch = (@Reflect Compute) cc -> dispatchHalf(cc, left, right, output, size, range, blocked, repetitions);
         }
 
-        if (repetitions > 1) {
-            IO.println("[INFO] Dispatches per timed batch: " + repetitions + " (CSV reports ns per dispatch)");
+        Compute dispatch;
+        if (independent) {
+            dispatch = (@Reflect Compute) cc -> dispatchIndependent(cc, left, right, outputs, size, range, blocked, serial);
+        } else if (bfloat) {
+            var a = (BF16Array) left[0];
+            var b = (BF16Array) right[0];
+            var output = outputs[0];
+            dispatch = (@Reflect Compute) cc -> dispatchBFloat(cc, a, b, output, size, range, blocked, repetitions);
+        } else {
+            var a = (F16Array) left[0];
+            var b = (F16Array) right[0];
+            var output = outputs[0];
+            dispatch = (@Reflect Compute) cc -> dispatchHalf(cc, a, b, output, size, range, blocked, repetitions);
         }
-        float[] reference = options.checkResult() ? referenceProduct(hostLeft, hostRight, size) : null;
+        if (repetitions > 1) {
+            IO.println("[INFO] Dispatches per timed iteration: " + repetitions + " (CSV reports ns per dispatch)");
+        }
         var timers = new ArrayList<Long>();
         for (int i = 0; i < options.iterations(); i++) {
             long start = System.nanoTime();
@@ -404,14 +469,22 @@ final class SimdGroupMatMul {
                 IO.println("Elapsed Time: " + elapsed / repetitions + " ns");
             }
 
-            if (reference != null && (i == 0 || i == options.iterations() - 1)) {
-                checkOutput(output, reference);
+            if (references != null && (i == 0 || i == options.iterations() - 1)) {
+                for (int job = 0; job < jobs; job++) {
+                    checkOutput(outputs[job], references[job]);
+                }
             }
         }
 
         String label = name + "-" + size;
         if (repetitions > 1) {
             label += "-batch-" + repetitions;
+        }
+        if (independent) {
+            label += serial ? "-independent-serial" : "-independent";
+            if (mixed) {
+                label += "-mixed";
+            }
         }
         dumpStatsToCSVFile(List.of(timers), List.of(label), "table-results-mxm-" + label + ".csv");
     }

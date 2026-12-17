@@ -25,7 +25,8 @@ if(BUILD_TESTING)
     target_link_libraries(metal_backend_test PRIVATE metal_backend)
 
     foreach(test_name IN ITEMS compile_errors dispatch_1d dispatch_2d scalar_bindings aliased_arguments
-                               repeated_dispatch staging_reuse shared_buffers concurrent_dispatch invalid_dispatch handle_lifetime)
+                               repeated_dispatch batch_dispatch staging_reuse shared_buffers concurrent_dispatch
+                               invalid_dispatch handle_lifetime)
         add_test(NAME metal.${test_name} COMMAND metal_backend_test ${test_name})
     endforeach()
 

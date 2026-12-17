@@ -31,6 +31,7 @@
 struct ArgArray_s;
 struct MetalDevice;
 struct MetalKernel;
+struct MetalBatch;
 
 extern "C" {
 
@@ -51,6 +52,12 @@ bool hat_metal_dispatch(MetalKernel *kernel, const ArgArray_s *args);
 
 // Reuses the same bindings in a serial command buffer and waits for the entire batch.
 bool hat_metal_dispatch_repeated(MetalKernel *kernel, const ArgArray_s *args, int repetitions);
+
+// Appends launches with their own bindings to one serial command buffer.
+MetalBatch *hat_metal_begin_batch(MetalDevice *device);
+bool hat_metal_append_batch(MetalBatch *batch, MetalKernel *kernel, const ArgArray_s *args);
+bool hat_metal_submit_batch(MetalBatch *batch);
+void hat_metal_release_batch(MetalBatch *batch);
 
 // The returned diagnostic is valid until the next operation on the calling thread.
 const char *hat_metal_last_error();

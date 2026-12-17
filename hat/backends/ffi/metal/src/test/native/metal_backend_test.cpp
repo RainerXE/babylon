@@ -327,6 +327,58 @@ void test_repeated_dispatch() {
     }
 }
 
+void test_batch_dispatch() {
+    auto gpu = device();
+    auto grid = compile(gpu.get(), "grid");
+    auto square = compile(gpu.get(), "squares");
+    using Batch = std::unique_ptr<MetalBatch, decltype(&hat_metal_release_batch)>;
+    Batch batch(hat_metal_begin_batch(gpu.get()), hat_metal_release_batch);
+    check(bool(batch), hat_metal_last_error());
+
+    IntArray input1(6), input2(6), output1(6), output2(6);
+    input1.data.fill(2);
+    input2.data.fill(4);
+    output1.data.fill(-1);
+    output2.data.fill(-1);
+    DispatchContext dispatch{};
+    dispatch.dimensions = 2;
+    dispatch.gsx = 3;
+    dispatch.gsy = 2;
+    Arguments<4> args(dispatch);
+    args.argv[1] = buffer_arg(1, input1, RO_BYTE);
+    args.argv[2] = buffer_arg(2, output1, WO_BYTE);
+    args.argv[3].idx = 3;
+    args.argv[3].variant = 'I';
+    args.argv[3].value.s32 = 3;
+    check(hat_metal_append_batch(batch.get(), grid.get(), args.get()), hat_metal_last_error());
+    args.argv[1] = buffer_arg(1, input2, RO_BYTE);
+    args.argv[2] = buffer_arg(2, output2, WO_BYTE);
+    args.argv[3].value.s32 = 5;
+    check(hat_metal_append_batch(batch.get(), grid.get(), args.get()), hat_metal_last_error());
+
+    dispatch.dimensions = 1;
+    dispatch.gsx = 4;
+    Arguments<2> followup(dispatch);
+    followup.argv[1] = buffer_arg(1, output1, RW_BYTE);
+    check(hat_metal_append_batch(batch.get(), square.get(), followup.get()), hat_metal_last_error());
+    check(output1.data[0] == -1 && output2.data[0] == -1, "Encoding submitted an unfinished batch");
+    check(hat_metal_submit_batch(batch.get()), hat_metal_last_error());
+    for (int i = 0; i < 6; i++) {
+        check(output1.data[i] == (i < 4 ? 49 : 7), "Wrong grid or staged dependency in first output");
+        check(output2.data[i] == 21, "Wrong buffers or scalar in second output");
+    }
+    check(output1.data[6] == -1 && output2.data[6] == -1, "Batch overwrote a tail");
+    check(!hat_metal_submit_batch(batch.get()), "Submitted the same batch twice");
+
+    batch.reset(hat_metal_begin_batch(gpu.get()));
+    check(bool(batch), hat_metal_last_error());
+    check(hat_metal_append_batch(batch.get(), square.get(), followup.get()), hat_metal_last_error());
+    check(!hat_metal_append_batch(batch.get(), square.get(), nullptr), "Accepted an invalid batch entry");
+    check(!hat_metal_submit_batch(batch.get()), "Submitted a rejected batch");
+    batch.reset();
+    check(output1.data[0] == 49, "A rejected batch executed its earlier launch");
+}
+
 void test_staging_reuse() {
     auto gpu = device();
     auto grid = compile(gpu.get(), "grid");
@@ -602,6 +654,8 @@ int main(int argc, char **argv) {
             test_aliased_arguments();
         } else if (name == "repeated_dispatch") {
             test_repeated_dispatch();
+        } else if (name == "batch_dispatch") {
+            test_batch_dispatch();
         } else if (name == "staging_reuse") {
             test_staging_reuse();
         } else if (name == "shared_buffers") {

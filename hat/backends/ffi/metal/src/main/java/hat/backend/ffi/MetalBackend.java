@@ -43,6 +43,7 @@ import java.lang.ref.Reference;
 import java.lang.invoke.MethodHandles;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 /** Executes reflected HAT kernels using the synchronous macOS Metal runtime. */
@@ -101,6 +102,34 @@ public final class MetalBackend extends Backend {
     @Override
     public synchronized void dispatchKernelRepeated(KernelCallGraph graph, NDRange range, Object[] args,
                                                      int repetitions) {
+        var compiled = prepare(graph, range, args);
+        try {
+            runtime.dispatch(compiled.kernel(), MappableIface.getMemorySegment(compiled.arguments()), repetitions);
+        } finally {
+            // The native argument array contains addresses, not references to their owners.
+            Reference.reachabilityFence(args);
+        }
+    }
+
+    @Override
+    public synchronized void dispatchKernelBatch(List<KernelLaunch> launches) {
+        if (launches.isEmpty()) {
+            return;
+        }
+        try (var lifetime = Arena.ofConfined()) {
+            var batch = runtime().beginBatch(lifetime);
+            for (var launch : launches) {
+                var compiled = prepare(launch.graph(), launch.range(), launch.arguments());
+                // Encoding consumes the current argument bindings before the next update.
+                runtime.appendBatch(batch, compiled.kernel(), MappableIface.getMemorySegment(compiled.arguments()));
+            }
+            runtime.submitBatch(batch);
+        } finally {
+            Reference.reachabilityFence(launches);
+        }
+    }
+
+    private CompiledKernel prepare(KernelCallGraph graph, NDRange range, Object[] args) {
         if (graph.useTensors()) {
             range = simdGroupRange(range);
         } else if (range.hasTile() || range.hasWarp()) {
@@ -112,12 +141,7 @@ public final class MetalBackend extends Backend {
 
         var compiled = kernels.computeIfAbsent(graph, g -> compile(g, args));
         ArgArray.update(compiled.arguments(), graph, args);
-        try {
-            runtime.dispatch(compiled.kernel(), MappableIface.getMemorySegment(compiled.arguments()), repetitions);
-        } finally {
-            // The native argument array contains addresses, not references to their owners.
-            Reference.reachabilityFence(args);
-        }
+        return compiled;
     }
 
     private static NDRange simdGroupRange(NDRange range) {

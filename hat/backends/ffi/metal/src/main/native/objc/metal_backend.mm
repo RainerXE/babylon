@@ -182,8 +182,8 @@ id<MTLBuffer> reuse_staging(DispatchQueue *dispatch, id<MTLDevice> device,
 }
 
 bool bind_buffer(id<MTLComputeCommandEncoder> encoder, id<MTLDevice> device,
-                 const KernelArg &arg, std::array<StagedBuffer, MaxBufferBindings> &staged,
-                 DispatchQueue *reusable, bool &use_completion_event) {
+                 const KernelArg &arg, StagedBuffer &entry, DispatchQueue *reusable,
+                 size_t slot, bool &use_completion_event) {
     auto [host, length, access] = arg.value.buffer;
     if (host == nullptr || length <= long(sizeof(BufferState)) ||
         (access != UnspecifiedAccess && (access & ~RW_BYTE) != 0)) {
@@ -206,45 +206,87 @@ bool bind_buffer(id<MTLComputeCommandEncoder> encoder, id<MTLDevice> device,
     }
 
     size_t size = size_t(state.length);
-    for (auto &entry : staged) {
-        if (entry.host == nullptr) {
-            if (size > device.maxBufferLength) {
-                set_error("Metal dispatch", "buffer exceeds the device limit");
-                return false;
-            }
-            id<MTLBuffer> shared = find_shared_buffer(host, size_t(length));
-            if (shared != nil && shared.device == device) {
-                entry.buffer = shared;
-                entry.direct = true;
-            } else {
-                // Write-only arrays still need their header and untouched elements.
-                entry.buffer = reuse_staging(reusable, device, &entry - staged.data(), host, size);
-                if (entry.buffer == nil) {
-                    use_completion_event = false;
-                    entry.buffer = [device newBufferWithBytes:host length:size
-                                                       options:MTLResourceStorageModeShared];
-                }
-            }
-            if (entry.buffer == nil) {
-                set_error("Metal dispatch", "could not allocate a staging buffer");
-                return false;
-            }
-            entry.host = host;
-            entry.size = size;
+    if (entry.host == nullptr) {
+        if (size > device.maxBufferLength) {
+            set_error("Metal dispatch", "buffer exceeds the device limit");
+            return false;
         }
-        if (entry.host == host) {
-            if (entry.size != size) {
-                set_error("Metal dispatch", "aliased arguments disagree on buffer size");
+        id<MTLBuffer> shared = find_shared_buffer(host, size_t(length));
+        if (shared != nil && shared.device == device) {
+            entry.buffer = shared;
+            entry.direct = true;
+        } else {
+            // Write-only arrays still need their header and untouched elements.
+            entry.buffer = reuse_staging(reusable, device, slot, host, size);
+            if (entry.buffer == nil) {
+                use_completion_event = false;
+                entry.buffer = [device newBufferWithBytes:host length:size
+                                                   options:MTLResourceStorageModeShared];
+            }
+        }
+        if (entry.buffer == nil) {
+            set_error("Metal dispatch", "could not allocate a staging buffer");
+            return false;
+        }
+        entry.host = host;
+        entry.size = size;
+    }
+    if (entry.size != size) {
+        set_error("Metal dispatch", "aliased arguments disagree on buffer size");
+        return false;
+    }
+    entry.write_back |= !entry.direct && access != RO_BYTE;
+    [encoder setBuffer:entry.buffer offset:0 atIndex:arg.idx - 1];
+    return true;
+}
+
+template<class BindBuffer>
+bool encode_dispatch(MetalKernel &kernel, const ArgArray_s *args, int repetitions,
+                     id<MTLComputeCommandEncoder> encoder, BindBuffer bind) {
+    if (args == nullptr || args->argc == 0 || args->argc > MaxBufferBindings + 1) {
+        set_error("Metal dispatch", "invalid argument count");
+        return false;
+    }
+    const KernelArg &header = args->argv[0];
+    if (header.variant != '&' || header.value.buffer.memorySegment == nullptr ||
+        header.value.buffer.sizeInBytes < long(sizeof(DispatchContext))) {
+        set_error("Metal dispatch", "missing HAT dispatch context");
+        return false;
+    }
+
+    DispatchContext context;
+    std::memcpy(&context, header.value.buffer.memorySegment, sizeof(context));
+    MTLSize grid;
+    MTLSize group;
+    if (!launch_sizes(kernel, context, grid, group)) {
+        return false;
+    }
+
+    [encoder setComputePipelineState:kernel.pipeline];
+    for (unsigned index = 1; index < args->argc; index++) {
+        const KernelArg &arg = args->argv[index];
+        if (arg.idx != index) {
+            set_error("Metal dispatch", "argument index does not match its slot");
+            return false;
+        }
+        if (arg.variant == '&') {
+            if (!bind(arg)) {
                 return false;
             }
-            entry.write_back |= !entry.direct && access != RO_BYTE;
-            [encoder setBuffer:entry.buffer offset:0 atIndex:arg.idx - 1];
-            return true;
+        } else {
+            size_t size = scalar_size(arg.variant);
+            if (size == 0) {
+                set_error("Metal dispatch", "unsupported scalar argument type");
+                return false;
+            }
+            [encoder setBytes:&arg.value length:size atIndex:index - 1];
         }
     }
 
-    set_error("Metal dispatch", "too many distinct buffers");
-    return false;
+    for (int i = 0; i < repetitions; i++) {
+        [encoder dispatchThreads:grid threadsPerThreadgroup:group];
+    }
+    return true;
 }
 
 bool submit_and_wait(id<MTLCommandBuffer> command, DispatchQueue *reusable) {
@@ -278,7 +320,22 @@ bool submit_and_wait(id<MTLCommandBuffer> command, DispatchQueue *reusable) {
     return true;
 }
 
+void write_back(const StagedBuffer &entry) {
+    if (entry.write_back) {
+        std::memcpy(entry.host, entry.buffer.contents, entry.size);
+    }
+}
+
 } // namespace
+
+struct MetalBatch {
+    std::shared_ptr<DispatchQueue> dispatch;
+    id<MTLCommandBuffer> command;
+    id<MTLComputeCommandEncoder> encoder;
+    std::unordered_map<void *, StagedBuffer> buffers;
+    bool use_completion_event = true;
+    bool failed = false;
+};
 
 MetalDevice *hat_metal_create_device() {
     @autoreleasepool {
@@ -413,23 +470,8 @@ bool hat_metal_dispatch_repeated(MetalKernel *kernel, const ArgArray_s *args, in
             set_error("Metal dispatch", "repeat count must be positive");
             return false;
         }
-        if (kernel == nullptr || args == nullptr || args->argc == 0 ||
-            args->argc > MaxBufferBindings + 1) {
-            set_error("Metal dispatch", "invalid kernel or argument count");
-            return false;
-        }
-        const KernelArg &header = args->argv[0];
-        if (header.variant != '&' || header.value.buffer.memorySegment == nullptr ||
-            header.value.buffer.sizeInBytes < long(sizeof(DispatchContext))) {
-            set_error("Metal dispatch", "missing HAT dispatch context");
-            return false;
-        }
-
-        DispatchContext context;
-        std::memcpy(&context, header.value.buffer.memorySegment, sizeof(context));
-        MTLSize grid;
-        MTLSize group;
-        if (!launch_sizes(*kernel, context, grid, group)) {
+        if (kernel == nullptr) {
+            set_error("Metal dispatch", "missing kernel");
             return false;
         }
 
@@ -445,47 +487,106 @@ bool hat_metal_dispatch_repeated(MetalKernel *kernel, const ArgArray_s *args, in
             set_error("Metal dispatch", "could not create a compute command encoder");
             return false;
         }
-        [encoder setComputePipelineState:kernel->pipeline];
-
         std::array<StagedBuffer, MaxBufferBindings> staged{};
-        for (unsigned index = 1; index < args->argc; index++) {
-            const KernelArg &arg = args->argv[index];
-            if (arg.idx != index) {
-                set_error("Metal dispatch", "argument index does not match its slot");
-                [encoder endEncoding];
-                return false;
-            }
-            if (arg.variant == '&') {
-                if (!bind_buffer(encoder, kernel->pipeline.device, arg, staged, reusable, use_completion_event)) {
-                    [encoder endEncoding];
-                    return false;
-                }
-            } else {
-                size_t size = scalar_size(arg.variant);
-                if (size == 0) {
-                    set_error("Metal dispatch", "unsupported scalar argument type");
-                    [encoder endEncoding];
-                    return false;
-                }
-                [encoder setBytes:&arg.value length:size atIndex:index - 1];
-            }
-        }
-
-        // All repetitions use these bindings and can consume writes from the preceding dispatch.
-        for (int i = 0; i < repetitions; i++) {
-            [encoder dispatchThreads:grid threadsPerThreadgroup:group];
-        }
+        bool encoded = encode_dispatch(*kernel, args, repetitions, encoder, [&](const KernelArg &arg) {
+            auto slot = std::find_if(staged.begin(), staged.end(), [&](const StagedBuffer &entry) {
+                return entry.host == nullptr || entry.host == arg.value.buffer.memorySegment;
+            });
+            return bind_buffer(encoder, kernel->pipeline.device, arg, *slot, reusable,
+                               slot - staged.begin(), use_completion_event);
+        });
         [encoder endEncoding];
+        if (!encoded) {
+            return false;
+        }
         if (!submit_and_wait(command, use_completion_event ? reusable : nullptr)) {
             return false;
         }
 
         for (const auto &entry : staged) {
-            if (entry.write_back) {
-                std::memcpy(entry.host, entry.buffer.contents, entry.size);
-            }
+            write_back(entry);
         }
         return true;
+    }
+}
+
+MetalBatch *hat_metal_begin_batch(MetalDevice *device) {
+    @autoreleasepool {
+        last_error[0] = '\0';
+        if (device == nullptr) {
+            set_error("Metal batch", "missing device");
+            return nullptr;
+        }
+        id<MTLCommandBuffer> command = [device->dispatch->queue commandBuffer];
+        id<MTLComputeCommandEncoder> encoder = [command computeCommandEncoderWithDispatchType:MTLDispatchTypeSerial];
+        if (encoder == nil) {
+            set_error("Metal batch", "could not create a compute command encoder");
+            return nullptr;
+        }
+        auto *batch = new (std::nothrow) MetalBatch{device->dispatch, command, encoder, {}};
+        if (batch == nullptr) {
+            [encoder endEncoding];
+            set_error("Metal batch", "could not allocate batch state");
+        }
+        return batch;
+    }
+}
+
+bool hat_metal_append_batch(MetalBatch *batch, MetalKernel *kernel, const ArgArray_s *args) {
+    @autoreleasepool {
+        last_error[0] = '\0';
+        if (batch == nullptr || batch->encoder == nil || batch->failed) {
+            set_error("Metal batch", "batch is unavailable");
+            return false;
+        }
+        if (kernel == nullptr || kernel->dispatch != batch->dispatch) {
+            set_error("Metal batch", "kernel belongs to a different queue or is missing");
+            batch->failed = true;
+            return false;
+        }
+        try {
+            batch->failed = !encode_dispatch(*kernel, args, 1, batch->encoder, [&](const KernelArg &arg) {
+                // A staged allocation remains bound to its host address for the entire batch.
+                auto &entry = batch->buffers[arg.value.buffer.memorySegment];
+                return bind_buffer(batch->encoder, kernel->pipeline.device, arg, entry, nullptr, 0,
+                                   batch->use_completion_event);
+            });
+        } catch (const std::bad_alloc &) {
+            set_error("Metal batch", "could not retain batch buffers");
+            batch->failed = true;
+        }
+        return !batch->failed;
+    }
+}
+
+bool hat_metal_submit_batch(MetalBatch *batch) {
+    @autoreleasepool {
+        last_error[0] = '\0';
+        if (batch == nullptr || batch->encoder == nil || batch->failed) {
+            set_error("Metal batch", "batch is unavailable");
+            return false;
+        }
+        [batch->encoder endEncoding];
+        batch->encoder = nil;
+        auto &dispatch = *batch->dispatch;
+        std::unique_lock lock(dispatch.staging_lock, std::try_to_lock);
+        auto *completion = lock.owns_lock() && batch->use_completion_event ? &dispatch : nullptr;
+        if (!submit_and_wait(batch->command, completion)) {
+            return false;
+        }
+        for (const auto &binding : batch->buffers) {
+            write_back(binding.second);
+        }
+        return true;
+    }
+}
+
+void hat_metal_release_batch(MetalBatch *batch) {
+    @autoreleasepool {
+        if (batch != nullptr) {
+            [batch->encoder endEncoding];
+            delete batch;
+        }
     }
 }
 
