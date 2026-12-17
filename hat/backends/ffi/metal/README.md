@@ -73,13 +73,15 @@ and the local X size must be a multiple of 32. Kernel authors must keep fragment
 operations uniform across the group and keep each fragment access within its
 matrix.
 
-At sizes of 256 and above, the demo keeps 16 output fragments in registers in a
-32×32 tile. Each step of the inner loop loads eight input fragments and reuses
-them across the 16 multiply-accumulates. In a partial tile, the kernel repeats
-the last valid input fragment for unused slots and stores each valid output
-fragment once. Smaller matrices use an 8×8 tile per SIMD group. The demo accepts
-square matrices with sides divisible by eight and checks all output elements
-against a Java FP32 reference.
+At sizes of 256 and above, the demo normally keeps 16 output fragments in
+registers in a 32×32 tile. Each step of the inner loop loads eight input
+fragments and reuses them across the 16 multiply-accumulates. In a partial tile,
+the kernel repeats the last valid input fragment for unused slots and stores
+each valid output fragment once. For BF16 matrices of size 1024 or larger with
+sides divisible by 64, a 32-row by 64-column tile reuses each left fragment
+across eight output fragments. Smaller matrices use an 8×8 tile per SIMD group.
+The demo accepts square matrices with sides divisible by eight and checks all
+output elements against a Java FP32 reference.
 
 Use `--batch-size=8` with either SIMD-group demo to repeat eight dispatches in
 one Metal command buffer. The default batch size is one. `--iterations` counts

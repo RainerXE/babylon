@@ -55,6 +55,9 @@ final class SimdGroupMatMul {
     private static final int TILE_SIZE = 8;
     private static final int BLOCK_SIZE = 4 * TILE_SIZE;
     private static final int BLOCKED_MIN_SIZE = 256;
+    private static final int WIDE_BFLOAT_COLUMNS = 8 * TILE_SIZE;
+    private static final int WIDE_BFLOAT_MIN_SIZE = 1024;
+    private static final NDRange.Tile2D WIDE_BFLOAT_TILE = NDRange.Tile2D.of(WIDE_BFLOAT_COLUMNS, BLOCK_SIZE);
     private static final int PAIRED_WARMUP_PAIRS = 5;
 
     private SimdGroupMatMul() {
@@ -307,6 +310,137 @@ final class SimdGroupMatMul {
     }
 
     @Reflect
+    private static void multiplyBFloatWide(BF16Array left, BF16Array right, F32Array output, int size) {
+        int row = GIY() * BLOCK_SIZE;
+        int col = GIX() / WRS() * WIDE_BFLOAT_COLUMNS;
+        var shape = Tensor.shape(TILE_SIZE, TILE_SIZE, TILE_SIZE);
+
+        Tensor acc00 = Tensor.zeros(shape, float.class);
+        Tensor acc01 = Tensor.zeros(shape, float.class);
+        Tensor acc02 = Tensor.zeros(shape, float.class);
+        Tensor acc03 = Tensor.zeros(shape, float.class);
+        Tensor acc04 = Tensor.zeros(shape, float.class);
+        Tensor acc05 = Tensor.zeros(shape, float.class);
+        Tensor acc06 = Tensor.zeros(shape, float.class);
+        Tensor acc07 = Tensor.zeros(shape, float.class);
+
+        Tensor acc10 = Tensor.zeros(shape, float.class);
+        Tensor acc11 = Tensor.zeros(shape, float.class);
+        Tensor acc12 = Tensor.zeros(shape, float.class);
+        Tensor acc13 = Tensor.zeros(shape, float.class);
+        Tensor acc14 = Tensor.zeros(shape, float.class);
+        Tensor acc15 = Tensor.zeros(shape, float.class);
+        Tensor acc16 = Tensor.zeros(shape, float.class);
+        Tensor acc17 = Tensor.zeros(shape, float.class);
+
+        Tensor acc20 = Tensor.zeros(shape, float.class);
+        Tensor acc21 = Tensor.zeros(shape, float.class);
+        Tensor acc22 = Tensor.zeros(shape, float.class);
+        Tensor acc23 = Tensor.zeros(shape, float.class);
+        Tensor acc24 = Tensor.zeros(shape, float.class);
+        Tensor acc25 = Tensor.zeros(shape, float.class);
+        Tensor acc26 = Tensor.zeros(shape, float.class);
+        Tensor acc27 = Tensor.zeros(shape, float.class);
+
+        Tensor acc30 = Tensor.zeros(shape, float.class);
+        Tensor acc31 = Tensor.zeros(shape, float.class);
+        Tensor acc32 = Tensor.zeros(shape, float.class);
+        Tensor acc33 = Tensor.zeros(shape, float.class);
+        Tensor acc34 = Tensor.zeros(shape, float.class);
+        Tensor acc35 = Tensor.zeros(shape, float.class);
+        Tensor acc36 = Tensor.zeros(shape, float.class);
+        Tensor acc37 = Tensor.zeros(shape, float.class);
+
+        for (int k = 0; k < size; k += TILE_SIZE) {
+            // Each left fragment contributes to eight output fragments.
+            Tensor a0 = Tensor.loadBF16(left, row, k, size, shape);
+            Tensor a1 = Tensor.loadBF16(left, row + TILE_SIZE, k, size, shape);
+            Tensor a2 = Tensor.loadBF16(left, row + 2 * TILE_SIZE, k, size, shape);
+            Tensor a3 = Tensor.loadBF16(left, row + 3 * TILE_SIZE, k, size, shape);
+            Tensor b0 = Tensor.loadBF16(right, k, col, size, shape);
+            Tensor b1 = Tensor.loadBF16(right, k, col + TILE_SIZE, size, shape);
+            Tensor b2 = Tensor.loadBF16(right, k, col + 2 * TILE_SIZE, size, shape);
+            Tensor b3 = Tensor.loadBF16(right, k, col + 3 * TILE_SIZE, size, shape);
+            Tensor b4 = Tensor.loadBF16(right, k, col + 4 * TILE_SIZE, size, shape);
+            Tensor b5 = Tensor.loadBF16(right, k, col + 5 * TILE_SIZE, size, shape);
+            Tensor b6 = Tensor.loadBF16(right, k, col + 6 * TILE_SIZE, size, shape);
+            Tensor b7 = Tensor.loadBF16(right, k, col + 7 * TILE_SIZE, size, shape);
+
+            acc00 = Tensor.mma(a0, b0, acc00);
+            acc01 = Tensor.mma(a0, b1, acc01);
+            acc02 = Tensor.mma(a0, b2, acc02);
+            acc03 = Tensor.mma(a0, b3, acc03);
+            acc04 = Tensor.mma(a0, b4, acc04);
+            acc05 = Tensor.mma(a0, b5, acc05);
+            acc06 = Tensor.mma(a0, b6, acc06);
+            acc07 = Tensor.mma(a0, b7, acc07);
+
+            acc10 = Tensor.mma(a1, b0, acc10);
+            acc11 = Tensor.mma(a1, b1, acc11);
+            acc12 = Tensor.mma(a1, b2, acc12);
+            acc13 = Tensor.mma(a1, b3, acc13);
+            acc14 = Tensor.mma(a1, b4, acc14);
+            acc15 = Tensor.mma(a1, b5, acc15);
+            acc16 = Tensor.mma(a1, b6, acc16);
+            acc17 = Tensor.mma(a1, b7, acc17);
+
+            acc20 = Tensor.mma(a2, b0, acc20);
+            acc21 = Tensor.mma(a2, b1, acc21);
+            acc22 = Tensor.mma(a2, b2, acc22);
+            acc23 = Tensor.mma(a2, b3, acc23);
+            acc24 = Tensor.mma(a2, b4, acc24);
+            acc25 = Tensor.mma(a2, b5, acc25);
+            acc26 = Tensor.mma(a2, b6, acc26);
+            acc27 = Tensor.mma(a2, b7, acc27);
+
+            acc30 = Tensor.mma(a3, b0, acc30);
+            acc31 = Tensor.mma(a3, b1, acc31);
+            acc32 = Tensor.mma(a3, b2, acc32);
+            acc33 = Tensor.mma(a3, b3, acc33);
+            acc34 = Tensor.mma(a3, b4, acc34);
+            acc35 = Tensor.mma(a3, b5, acc35);
+            acc36 = Tensor.mma(a3, b6, acc36);
+            acc37 = Tensor.mma(a3, b7, acc37);
+        }
+
+        Tensor.store(output, row, col, acc00, size);
+        Tensor.store(output, row, col + TILE_SIZE, acc01, size);
+        Tensor.store(output, row, col + 2 * TILE_SIZE, acc02, size);
+        Tensor.store(output, row, col + 3 * TILE_SIZE, acc03, size);
+        Tensor.store(output, row, col + 4 * TILE_SIZE, acc04, size);
+        Tensor.store(output, row, col + 5 * TILE_SIZE, acc05, size);
+        Tensor.store(output, row, col + 6 * TILE_SIZE, acc06, size);
+        Tensor.store(output, row, col + 7 * TILE_SIZE, acc07, size);
+
+        Tensor.store(output, row + TILE_SIZE, col, acc10, size);
+        Tensor.store(output, row + TILE_SIZE, col + TILE_SIZE, acc11, size);
+        Tensor.store(output, row + TILE_SIZE, col + 2 * TILE_SIZE, acc12, size);
+        Tensor.store(output, row + TILE_SIZE, col + 3 * TILE_SIZE, acc13, size);
+        Tensor.store(output, row + TILE_SIZE, col + 4 * TILE_SIZE, acc14, size);
+        Tensor.store(output, row + TILE_SIZE, col + 5 * TILE_SIZE, acc15, size);
+        Tensor.store(output, row + TILE_SIZE, col + 6 * TILE_SIZE, acc16, size);
+        Tensor.store(output, row + TILE_SIZE, col + 7 * TILE_SIZE, acc17, size);
+
+        Tensor.store(output, row + 2 * TILE_SIZE, col, acc20, size);
+        Tensor.store(output, row + 2 * TILE_SIZE, col + TILE_SIZE, acc21, size);
+        Tensor.store(output, row + 2 * TILE_SIZE, col + 2 * TILE_SIZE, acc22, size);
+        Tensor.store(output, row + 2 * TILE_SIZE, col + 3 * TILE_SIZE, acc23, size);
+        Tensor.store(output, row + 2 * TILE_SIZE, col + 4 * TILE_SIZE, acc24, size);
+        Tensor.store(output, row + 2 * TILE_SIZE, col + 5 * TILE_SIZE, acc25, size);
+        Tensor.store(output, row + 2 * TILE_SIZE, col + 6 * TILE_SIZE, acc26, size);
+        Tensor.store(output, row + 2 * TILE_SIZE, col + 7 * TILE_SIZE, acc27, size);
+
+        Tensor.store(output, row + 3 * TILE_SIZE, col, acc30, size);
+        Tensor.store(output, row + 3 * TILE_SIZE, col + TILE_SIZE, acc31, size);
+        Tensor.store(output, row + 3 * TILE_SIZE, col + 2 * TILE_SIZE, acc32, size);
+        Tensor.store(output, row + 3 * TILE_SIZE, col + 3 * TILE_SIZE, acc33, size);
+        Tensor.store(output, row + 3 * TILE_SIZE, col + 4 * TILE_SIZE, acc34, size);
+        Tensor.store(output, row + 3 * TILE_SIZE, col + 5 * TILE_SIZE, acc35, size);
+        Tensor.store(output, row + 3 * TILE_SIZE, col + 6 * TILE_SIZE, acc36, size);
+        Tensor.store(output, row + 3 * TILE_SIZE, col + 7 * TILE_SIZE, acc37, size);
+    }
+
+    @Reflect
     static void dispatchHalf(ComputeContext cc, F16Array left, F16Array right, F32Array output,
                              int size, NDRange range, boolean blocked, int repetitions) {
         if (blocked) {
@@ -319,7 +453,9 @@ final class SimdGroupMatMul {
     @Reflect
     static void dispatchBFloat(ComputeContext cc, BF16Array left, BF16Array right, F32Array output,
                                int size, NDRange range, boolean blocked, int repetitions) {
-        if (blocked) {
+        if (WIDE_BFLOAT_TILE.equals(range.tile())) {
+            cc.dispatchKernel(range, repetitions, () -> multiplyBFloatWide(left, right, output, size));
+        } else if (blocked) {
             cc.dispatchKernel(range, repetitions, () -> multiplyBFloatBlocked(left, right, output, size));
         } else {
             cc.dispatchKernel(range, repetitions, () -> multiplyBFloat(left, right, output, size));
@@ -328,24 +464,27 @@ final class SimdGroupMatMul {
 
     @Reflect
     static void dispatchIndependent(ComputeContext cc, Object[] left, Object[] right, F32Array[] outputs,
-                                    int size, NDRange range, boolean blocked, boolean serial) {
+                                    int size, NDRange halfRange, NDRange bfloatRange, boolean blocked, boolean serial) {
         var launches = new ArrayList<ComputeContext.KernelDispatch>(outputs.length);
+        boolean wideBFloat = WIDE_BFLOAT_TILE.equals(bfloatRange.tile());
         for (int i = 0; i < outputs.length; i++) {
             F32Array output = outputs[i];
             if (left[i] instanceof BF16Array a) {
                 BF16Array b = (BF16Array) right[i];
-                if (blocked) {
-                    launches.add(new ComputeContext.KernelDispatch(range, () -> multiplyBFloatBlocked(a, b, output, size)));
+                if (wideBFloat) {
+                    launches.add(new ComputeContext.KernelDispatch(bfloatRange, () -> multiplyBFloatWide(a, b, output, size)));
+                } else if (blocked) {
+                    launches.add(new ComputeContext.KernelDispatch(bfloatRange, () -> multiplyBFloatBlocked(a, b, output, size)));
                 } else {
-                    launches.add(new ComputeContext.KernelDispatch(range, () -> multiplyBFloat(a, b, output, size)));
+                    launches.add(new ComputeContext.KernelDispatch(bfloatRange, () -> multiplyBFloat(a, b, output, size)));
                 }
             } else {
                 F16Array a = (F16Array) left[i];
                 F16Array b = (F16Array) right[i];
                 if (blocked) {
-                    launches.add(new ComputeContext.KernelDispatch(range, () -> multiplyHalfBlocked(a, b, output, size)));
+                    launches.add(new ComputeContext.KernelDispatch(halfRange, () -> multiplyHalfBlocked(a, b, output, size)));
                 } else {
-                    launches.add(new ComputeContext.KernelDispatch(range, () -> multiplyHalf(a, b, output, size)));
+                    launches.add(new ComputeContext.KernelDispatch(halfRange, () -> multiplyHalf(a, b, output, size)));
                 }
             }
         }
@@ -358,7 +497,11 @@ final class SimdGroupMatMul {
         }
     }
 
-    static NDRange dispatchRange(int size, boolean blocked) {
+    static NDRange dispatchRange(int size, boolean blocked, boolean bfloat) {
+        if (bfloat && blocked && size >= WIDE_BFLOAT_MIN_SIZE && size % WIDE_BFLOAT_COLUMNS == 0) {
+            return NDRange.NDRange2D.of(NDRange.Global2D.of(size, size), NDRange.Local2D.of(64, 2),
+                    WIDE_BFLOAT_TILE, NDRange.Warp2D.of(true, false));
+        }
         int tile = blocked ? BLOCK_SIZE : TILE_SIZE;
         int grid = Math.ceilDiv(size, tile) * tile;
         return NDRange.NDRange2D.of(NDRange.Global2D.of(grid, grid), NDRange.Local2D.of(blocked ? 64 : 32, 1),
@@ -432,7 +575,8 @@ final class SimdGroupMatMul {
         }
 
         boolean blocked = size >= BLOCKED_MIN_SIZE;
-        var range = dispatchRange(size, blocked);
+        var halfRange = dispatchRange(size, blocked, false);
+        var bfloatRange = dispatchRange(size, blocked, true);
         var outputs = new F32Array[jobs];
         var left = new Object[jobs];
         var right = new Object[jobs];
@@ -495,8 +639,8 @@ final class SimdGroupMatMul {
         if (paired) {
             Consumer<Boolean> launch = mode -> {
                 boolean separate = mode;
-                accelerator.compute((@Reflect Compute) cc ->
-                        dispatchIndependent(cc, left, right, outputs, size, range, blocked, separate));
+                accelerator.compute((@Reflect Compute) cc -> dispatchIndependent(cc,
+                        left, right, outputs, size, halfRange, bfloatRange, blocked, separate));
             };
             Consumer<Boolean> verify = references == null ? null : separate -> {
                 // Clear the shared outputs so either mode must write its own result.
@@ -523,17 +667,18 @@ final class SimdGroupMatMul {
 
         Compute dispatch;
         if (independent) {
-            dispatch = (@Reflect Compute) cc -> dispatchIndependent(cc, left, right, outputs, size, range, blocked, serial);
+            dispatch = (@Reflect Compute) cc -> dispatchIndependent(cc,
+                    left, right, outputs, size, halfRange, bfloatRange, blocked, serial);
         } else if (bfloat) {
             var a = (BF16Array) left[0];
             var b = (BF16Array) right[0];
             var output = outputs[0];
-            dispatch = (@Reflect Compute) cc -> dispatchBFloat(cc, a, b, output, size, range, blocked, repetitions);
+            dispatch = (@Reflect Compute) cc -> dispatchBFloat(cc, a, b, output, size, bfloatRange, blocked, repetitions);
         } else {
             var a = (F16Array) left[0];
             var b = (F16Array) right[0];
             var output = outputs[0];
-            dispatch = (@Reflect Compute) cc -> dispatchHalf(cc, a, b, output, size, range, blocked, repetitions);
+            dispatch = (@Reflect Compute) cc -> dispatchHalf(cc, a, b, output, size, halfRange, blocked, repetitions);
         }
         if (repetitions > 1) {
             IO.println("[INFO] Dispatches per timed iteration: " + repetitions + " (CSV reports ns per dispatch)");

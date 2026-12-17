@@ -34,6 +34,7 @@ import jdk.incubator.code.Op;
 import jdk.incubator.code.Value;
 import jdk.incubator.code.dialect.core.CoreOp;
 import jdk.incubator.code.dialect.java.ClassType;
+import jdk.incubator.code.dialect.java.JavaOp;
 import jdk.incubator.code.dialect.java.JavaType;
 import jdk.incubator.code.dialect.java.PrimitiveType;
 import optkl.FuncOpParams;
@@ -103,10 +104,10 @@ final class MetalHATKernelBuilder extends C99HATKernelBuilder<MetalHATKernelBuil
 
                         template<typename T>
                         inline device T *hat_matrix_tile(device T *data, uint row, uint column,
-                                                         uint leading, bool columnMajor) {
+                                                         uint leading, bool columnMajor, uint displacement = 0) {
                             // HAT tensor arrays have an int element count. Keep the offset in elements.
                             uint offset = columnMajor ? column * leading + row : row * leading + column;
-                            return data + offset;
+                            return data + (offset + displacement);
                         }
 
                         """))
@@ -430,13 +431,21 @@ final class MetalHATKernelBuilder extends C99HATKernelBuilder<MetalHATKernelBuil
 
     private MetalHATKernelBuilder tensorTileAddress(List<Value> operands, Value leadingDimension,
                                                      boolean columnMajor, String elementType) {
+        Value row = operands.get(INDEX_ROW);
+        Value column = operands.get(INDEX_COL);
+        Value contiguous = columnMajor ? row : column;
+        // Keep the displacement separate so successive fragments share the same base calculation.
+        var add = contiguous.declaringElement() instanceof JavaOp.AddOp increment ? increment : null;
         return id("hat_matrix_tile").paren(_ -> {
             id("reinterpret_cast<device " + elementType + " *>").paren(_ ->
                     id("hat_buffer_data").paren(_ -> recurseResultOrThrow(operands.getFirst()).rarrow().id(ARRAY)));
-            comma().sp().recurseResultOrThrow(operands.get(INDEX_ROW));
-            comma().sp().recurseResultOrThrow(operands.get(INDEX_COL));
+            comma().sp().recurseResultOrThrow(columnMajor && add != null ? add.lhsOperand() : row);
+            comma().sp().recurseResultOrThrow(!columnMajor && add != null ? add.lhsOperand() : column);
             comma().sp().recurseResultOrThrow(leadingDimension);
             comma().sp().id(Boolean.toString(columnMajor));
+            if (add != null) {
+                comma().sp().recurseResultOrThrow(add.rhsOperand());
+            }
         });
     }
 

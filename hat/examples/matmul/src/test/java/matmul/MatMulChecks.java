@@ -26,6 +26,7 @@ package matmul;
 
 import hat.Accelerator;
 import hat.Accelerator.Compute;
+import hat.NDRange;
 import hat.backend.Backend;
 import hat.buffer.BF16Array;
 import hat.buffer.F16Array;
@@ -45,6 +46,7 @@ public class MatMulChecks {
     public static void main(String[] args) throws IllegalAccessException {
         checkBatchSize();
         checkPairedTiming();
+        checkBFloatDispatchRange();
         var lookup = MethodHandles.privateLookupIn(Main.class, MethodHandles.lookup());
         var accelerator = new Accelerator(lookup, Backend.FIRST);
         checkVectorizedMatMul(accelerator, 64);
@@ -64,7 +66,31 @@ public class MatMulChecks {
             }
             checkIndependentMatMul(tensorAccelerator, 24, false);
             checkIndependentMatMul(tensorAccelerator, 40, true);
+            checkIndependentMatMul(tensorAccelerator, 1024, true);
+            checkSimdGroupMatMul(tensorAccelerator, 1024, true, true);
             IO.println("FP16 and BF16 SIMD-group MatMul matched the CPU reference on Metal");
+        }
+    }
+
+    private static void checkBFloatDispatchRange() {
+        var wide = SimdGroupMatMul.dispatchRange(1024, true, true);
+        if (!wide.global().equals(NDRange.Global2D.of(1024, 1024))
+                || !wide.tile().equals(NDRange.Tile2D.of(64, 32))
+                || !wide.local().equals(NDRange.Local2D.of(64, 2))) {
+            throw new AssertionError("Expected a 32-row by 64-column BF16 tile with four SIMD groups");
+        }
+        for (int size : new int[]{512, 1056}) {
+            var regular = SimdGroupMatMul.dispatchRange(size, true, true);
+            if (!regular.tile().equals(NDRange.Tile2D.of(32, 32))
+                    || !regular.local().equals(NDRange.Local2D.of(64, 1))) {
+                throw new AssertionError("Expected the regular BF16 block at size " + size);
+            }
+        }
+        var small = SimdGroupMatMul.dispatchRange(128, false, true);
+        var half = SimdGroupMatMul.dispatchRange(2048, true, false);
+        if (!small.tile().equals(NDRange.Tile2D.of(8, 8))
+                || !half.tile().equals(NDRange.Tile2D.of(32, 32))) {
+            throw new AssertionError("Unexpected tile size for small BF16 or blocked FP16");
         }
     }
 
@@ -98,18 +124,20 @@ public class MatMulChecks {
         var left = new Object[]{halfLeft, bfloatLeft};
         var right = new Object[]{halfRight, bfloatRight};
         var outputs = new F32Array[]{F32Array.create(accelerator, elements + 1), F32Array.create(accelerator, elements + 1)};
+        float bfloatScale = 0x1.0p20f;
         for (int i = 0; i < elements; i++) {
             boolean diagonal = i / size == i % size;
             halfLeft.array(i).value(F16.of(i % 11 - 5).value());
             halfRight.array(i).value(F16.of(diagonal ? 2 : 0).value());
-            bfloatLeft.array(i).value(BF16.of(i % 7 - 3).value());
-            bfloatRight.array(i).value(BF16.of(diagonal ? -3 : 0).value());
+            bfloatLeft.array(i).value(BF16.of((i % 7 - 3) * bfloatScale).value());
+            bfloatRight.array(i).value(BF16.of(diagonal ? -3.0f / bfloatScale : 0.0f).value());
         }
-        var range = SimdGroupMatMul.dispatchRange(size, blocked);
+        var halfRange = SimdGroupMatMul.dispatchRange(size, blocked, false);
+        var bfloatRange = SimdGroupMatMul.dispatchRange(size, blocked, true);
         Consumer<Boolean> dispatch = mode -> {
             boolean serial = mode;
-            accelerator.compute((@Reflect Compute) cc ->
-                    SimdGroupMatMul.dispatchIndependent(cc, left, right, outputs, size, range, blocked, serial));
+            accelerator.compute((@Reflect Compute) cc -> SimdGroupMatMul.dispatchIndependent(cc,
+                    left, right, outputs, size, halfRange, bfloatRange, blocked, serial));
         };
         SimdGroupMatMul.measurePaired(2, outputs.length, dispatch, mode -> {
             for (var output : outputs) {
@@ -202,7 +230,7 @@ public class MatMulChecks {
         for (int i = 0; i < output.length(); i++) {
             output.array(i, Float.NaN);
         }
-        var range = SimdGroupMatMul.dispatchRange(size, blocked);
+        var range = SimdGroupMatMul.dispatchRange(size, blocked, bfloat);
         int repetitions = 8;
         if (bfloat) {
             var left = BF16Array.create(accelerator, elements);

@@ -80,12 +80,13 @@ public class MetalCodegenChecks {
 
     @Reflect
     private static void tensorTileOffsets(F16Array input, F32Array output) {
+        int origin = GIX();
         var shape = Tensor.shape(8, 8, 8);
-        Tensor a = Tensor.loadF16(input, 1, 2, 24, shape, Tensor.ofColumnMajor());
-        Tensor b = Tensor.loadF16(input, 3, 4, 24, shape);
+        Tensor a = Tensor.loadF16(input, origin + 8, 2, 24, shape, Tensor.ofColumnMajor());
+        Tensor b = Tensor.loadF16(input, 3, origin + 4, 24, shape);
         Tensor result = Tensor.zeros(shape, float.class);
         result = Tensor.mma(a, b, result);
-        Tensor.store(output, 2, 3, result, 24, Tensor.ofColumnMajor());
+        Tensor.store(output, 2, origin + 3, result, 24, Tensor.ofColumnMajor());
     }
 
     @Reflect
@@ -188,6 +189,11 @@ public class MetalCodegenChecks {
                     || !helper.contains("column * leading + row")
                     || !helper.contains("row * leading + column")) {
                 throw new AssertionError("Expected 32-bit element offsets for both tensor layouts");
+            }
+            if (!tensorSource.contains(", origin, 2, 24, true, 8)")
+                    || !tensorSource.contains(", 3, origin, 24, false, 4)")
+                    || !tensorSource.contains(", 2, origin+3, 24, true)")) {
+                throw new AssertionError("Expected only the contiguous-axis increments to be emitted separately");
             }
         }
         IO.println("Metal code generation capability checks passed");
