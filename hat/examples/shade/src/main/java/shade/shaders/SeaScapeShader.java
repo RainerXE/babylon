@@ -337,8 +337,16 @@ public class SeaScapeShader  {
         return m;
     }
     @Reflect public static  float hash(vec2 p) {
-        float h = dot(p, vec2(127.1f, 311.7f));
-        return fract(sin(h) * 43758.5453123f);
+        // The noise lattice uses integer coordinates. The sine hash magnifies
+        // differences in FP32 sine, especially in the distant wave octaves.
+        long mask = 0xffff_ffffL;
+        long h = ((long) (int) p.x() * 0x1f123bb5L + (long) (int) p.y() * 0x5f356495L) & mask;
+        // MurmurHash3's 32-bit finalizer, using signed multipliers and masking
+        // in long arithmetic so the products stay defined in Metal as well.
+        h = ((h ^ (h >> 16)) * 0x85ebca6b) & mask;
+        h = ((h ^ (h >> 13)) * 0xc2b2ae35) & mask;
+        h ^= h >> 16;
+        return (float) (h >> 8) * 0x1.0p-24f;
     }
 
     @Reflect public static  float noise(vec2 p) {
@@ -387,8 +395,7 @@ public class SeaScapeShader  {
         float freq = SEA_FREQ;
         float amp = SEA_HEIGHT;
         float choppy = SEA_CHOPPY;
-        vec2 uv = vec2(p.x(), p.z());
-        uv = mul(uv, vec2(uv.x()*0.75f, 1f));// uv.x *= 0.75;
+        vec2 uv = vec2(p.x() * 0.75f, p.z());
 
         float d;
         float h = 0.0f;
@@ -409,8 +416,7 @@ public class SeaScapeShader  {
         float freq = SEA_FREQ;
         float amp = SEA_HEIGHT;
         float choppy = SEA_CHOPPY;
-        vec2 uv = vec2(p.x(), p.z());
-        uv = mul(uv, vec2(uv.x()*0.75f, 1f));
+        vec2 uv = vec2(p.x() * 0.75f, p.z());
 
         float d;
         float h = 0.0f;
@@ -467,7 +473,7 @@ public class SeaScapeShader  {
         float tm = 0.0f;
         float tx = 1000.0f;
         float hx = map(ftime,add(ori, mul(dir, tx)));
-        if (hx > 0.0) {
+        if (hx > 0.0f) {
             p = add(ori, mul(dir, tx));
             return p;
         }
@@ -477,7 +483,7 @@ public class SeaScapeShader  {
             float tmid = mix(tm, tx, hm / (hm - hx));
             p = add(ori, mul(dir, tmid));
             float hmid = map(ftime, p);
-            if (hmid < 0.0) {
+            if (hmid < 0.0f) {
                 tx = tmid;
                 hx = hmid;
             } else {
@@ -531,7 +537,8 @@ public class SeaScapeShader  {
             }
         }
         color = div(color, 9.0f);
-        return vec4.vec4(vec3.pow(color, vec3(0.65f)), 1.0f);
+        // The water attenuation term can make a channel negative before gamma correction.
+        return vec4.vec4(vec3.pow(vec3.max(color, 0.0f), vec3(0.65f)), 1.0f);
     }
 
     //https://www.shadertoy.com/view/Ms2SD1

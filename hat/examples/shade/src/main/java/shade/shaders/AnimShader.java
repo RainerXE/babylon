@@ -109,7 +109,7 @@ public class AnimShader  {
             // radius oscillates too
             float radius = 0.15f + 0.05f * sin(uniforms.iTime() * 8.0f);
             ret = mix(ret, col1, disk(q, vec2(0f, y), radius));
-        } else if (p.x() < 3. / 5.) { // Part III
+        } else if (p.x() < 3f / 5f) { // Part III
             vec2 q = add(r, vec2(xMax * 0f / 5f, 0f));
             ret = vec3(0.4f);
             // booth coordinates oscillates

@@ -36,7 +36,9 @@ java @.ffi-metal-test 'hat.test.TestMatMul#testMatrixMultiply2DTiling'
 ~~~
 
 The headless Shade checks compare the Java and Metal RGB buffers for Julia,
-Aces, Rand, Truchet, and Truchet2 at two resolutions and animation times.
+Aces, Anim, Rand, SeaScape, Spiral, Truchet, and Truchet2 at two resolutions and
+animation times. They also check SeaScape's integer lattice hash and Spiral's
+inversion pole.
 
 ~~~sh
 java @.ffi-metal-example \

@@ -26,17 +26,22 @@ package shade.shaders;
 
 import hat.Accelerator;
 import hat.Accelerator.Compute;
+import hat.ComputeContext;
+import hat.NDRange;
 import hat.backend.Backend;
 import hat.buffer.F32Array;
 import hat.buffer.Uniforms;
 import hat.types.vec2;
 import hat.types.vec4;
 import jdk.incubator.code.Reflect;
+import optkl.ifacemapper.MappableIface;
 import shade.Main;
 
 import java.lang.invoke.MethodHandles;
 import java.util.ArrayList;
 import java.util.List;
+
+import static hat.KernelContext.GIX;
 
 public class ShadeChecks {
     private static final float TOLERANCE = 0.005f;
@@ -112,8 +117,48 @@ public class ShadeChecks {
         }
     }
 
+    @Reflect
+    private static void seaScapeHashKernel(@MappableIface.RO F32Array coordinates,
+                                           @MappableIface.RW F32Array output) {
+        int i = GIX();
+        output.array(i, SeaScapeShader.hash(vec2.vec2(coordinates.array(2 * i), coordinates.array(2 * i + 1))));
+    }
+
+    @Reflect
+    private static void dispatchSeaScapeHash(ComputeContext cc, F32Array coordinates, F32Array output) {
+        cc.dispatchKernel(NDRange.of1D(output.length()), () -> seaScapeHashKernel(coordinates, output));
+    }
+
+    private static void checkSeaScapeHash() throws IllegalAccessException {
+        float[] coordinates = {0, 0, 1, 0, 0, 1, -1, 1, 19431242, -857339, -0x1.0p31f, 0x1.fffffep30f};
+        float[] expected = {0.0f, 0x1.eb564p-2f, 0x1.8d50f8p-1f, 0x1.ccd2cp-4f, 0x1.881434p-1f, 0x1.25b04p-1f};
+        var accelerator = accelerator(ShadeChecks.class);
+        var input = F32Array.create(accelerator, coordinates.length);
+        var output = F32Array.create(accelerator, expected.length);
+        input.copyFrom(coordinates);
+        accelerator.compute((@Reflect Compute) cc -> dispatchSeaScapeHash(cc, input, output));
+        for (int i = 0; i < expected.length; i++) {
+            var point = vec2.vec2(coordinates[2 * i], coordinates[2 * i + 1]);
+            float java = SeaScapeShader.hash(point);
+            float metal = output.array(i);
+            if (java != expected[i] || metal != expected[i]) {
+                throw new AssertionError("SeaScape hash at " + point + " expected " + expected[i]
+                        + ", Java " + java + ", Metal " + metal);
+            }
+        }
+    }
+
+    private static void checkSpiralPole() {
+        var color = SpiralShader.createPixel(vec2.vec2(64.0f), 0.75f, vec2.vec2(0.0f), vec2.vec2(48.0f, 32.0f));
+        if (color.x() != 0.0f || color.y() != 0.0f || color.z() != 0.0f || color.w() != 1.0f) {
+            throw new AssertionError("Spiral inversion pole should render opaque black");
+        }
+    }
+
     public static void main(String[] args) throws IllegalAccessException {
         checkHashTrigonometry();
+        checkSeaScapeHash();
+        checkSpiralPole();
         List<String> failures = new ArrayList<>();
         var main = new Fixture(Main.class, JuliaShader::mainImage, Main::update, false);
         check(main, 256, 256, 0.75f, failures);
@@ -124,8 +169,14 @@ public class ShadeChecks {
                         acc.compute((@Reflect Compute) cc -> JuliaShader.compute(cc, uniforms, output, width, height)), true),
                 new Fixture(AcesShader.class, AcesShader::mainImage, (acc, uniforms, output, width, height) ->
                         acc.compute((@Reflect Compute) cc -> AcesShader.compute(cc, uniforms, output, width, height)), true),
+                new Fixture(AnimShader.class, AnimShader::mainImage, (acc, uniforms, output, width, height) ->
+                        acc.compute((@Reflect Compute) cc -> AnimShader.compute(cc, uniforms, output, width, height)), true),
                 new Fixture(RandShader.class, RandShader::mainImage, (acc, uniforms, output, width, height) ->
                         acc.compute((@Reflect Compute) cc -> RandShader.compute(cc, uniforms, output, width, height)), true),
+                new Fixture(SeaScapeShader.class, SeaScapeShader::mainImage, (acc, uniforms, output, width, height) ->
+                        acc.compute((@Reflect Compute) cc -> SeaScapeShader.compute(cc, uniforms, output, width, height)), true),
+                new Fixture(SpiralShader.class, SpiralShader::mainImage, (acc, uniforms, output, width, height) ->
+                        acc.compute((@Reflect Compute) cc -> SpiralShader.compute(cc, uniforms, output, width, height)), true),
                 new Fixture(TruchetShader.class, TruchetShader::mainImage, (acc, uniforms, output, width, height) ->
                         acc.compute((@Reflect Compute) cc -> TruchetShader.compute(cc, uniforms, output, width, height)), true),
                 new Fixture(Truchet2Shader.class, Truchet2Shader::mainImage, (acc, uniforms, output, width, height) ->

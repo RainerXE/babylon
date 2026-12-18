@@ -122,16 +122,24 @@ public class SpiralShader{
             var z = sub(U, vec2(-1f, 0f));
 
             U = sub(U, vec2(.5f, 0f));
+            float radiusSquared = dot(U, U);
+            if (radiusSquared == 0.0f) {
+                return vec4(0f, 0f, 0f, 1f);
+            }
             U = div(
                     mul(U, mat2(z.x(), z.y(), -z.y(), z.x())),
-                    dot(U, U)
+                    radiusSquared
             );
             // offset   spiral, zoom   phase            // spiraling
             U = add(U, .5f);
+            float radius = length(U);
+            if (radius == 0.0f) {
+                return vec4(0f, 0f, 0f, 1f);
+            }
             //U =   log(length(U))*vec2(.5, -.5) + iTime/8. + atan(U.y, U.x)/6.2832 * vec2(6, 1);
             U = add(
                     add(
-                            mul(log(length(U)), vec2(.5f, 0.5f)),
+                            mul(log(radius), vec2(.5f, 0.5f)),
                             vec2(ftime / 8f)
                     ),
                     mul(
@@ -148,7 +156,7 @@ public class SpiralShader{
             U = fract(U);             // subdiv big square in 5x5
             I = vec2(mod(I.x() - 2.f * I.y(), 5f), I.y());                            // rearrange
           //  U =  vec2((I.x() == 1f || I.x() == 3f) ? 1f : 0f, I.x() < 2.0 ? 1f : 0f);     // recombine big tiles
-        U = add(U, vec2((I.x() == 1f || I.x() == 3f) ? 1f : 0f, I.x() < 2.0 ? 1f : 0f));     // recombine big tiles
+        U = add(U, vec2((I.x() == 1f || I.x() == 3f) ? 1f : 0f, I.x() < 2.0f ? 1f : 0f));    // recombine big tiles
         float id = -1f;
             if (I.x() != 4f) {
                 U = div(U, 2f);                                     // but small times
