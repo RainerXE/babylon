@@ -317,10 +317,20 @@ public class SeaScapeShader  {
     }
 
     @Reflect
+    static vec2 stableSinCos(float angle) {
+        // A one-ULP difference can select a different wave intersection. Share
+        // the FP32 approximation while its range reduction stays accurate.
+        if (abs(angle) <= 4096.0f) {
+            return vec2(ShaderMath.hashTrig(angle, 0), ShaderMath.hashTrig(angle, 1));
+        }
+        return vec2(sin(angle), cos(angle));
+    }
+
+    @Reflect
     public static  mat3 fromEuler(vec3 ang) {
-        vec2 a1 = vec2(sin(ang.x()), cos(ang.x()));
-        vec2 a2 = vec2(sin(ang.y()), cos(ang.y()));
-        vec2 a3 = vec2(sin(ang.z()), cos(ang.z()));
+        vec2 a1 = stableSinCos(ang.x());
+        vec2 a2 = stableSinCos(ang.y());
+        vec2 a3 = stableSinCos(ang.z());
 
         vec3 m_0 = vec3(a1.y() * a3.y() + a1.x() * a2.x() * a3.x(), a1.y() * a2.x() * a3.x() + a3.y() * a1.x(), -a2.y() * a3.x());
         vec3 m_1 = vec3(-a2.y() * a1.x(), a1.y() * a2.y(), a2.x());
@@ -386,8 +396,19 @@ public class SeaScapeShader  {
     @Reflect
     private static float seaOctave(vec2 uv, float choppy, boolean forNormal) {
         uv = add(uv, noise(uv));
-        vec2 wv = sub(1.0f, abs(sin(uv)));
-        vec2 swv = abs(cos(uv));
+        vec2 waveSin;
+        vec2 waveCos;
+        if (forNormal) {
+            waveSin = sin(uv);
+            waveCos = cos(uv);
+        } else {
+            vec2 trigX = stableSinCos(uv.x());
+            vec2 trigY = stableSinCos(uv.y());
+            waveSin = vec2(trigX.x(), trigY.x());
+            waveCos = vec2(trigX.y(), trigY.y());
+        }
+        vec2 wv = sub(1.0f, abs(waveSin));
+        vec2 swv = abs(waveCos);
         wv = mix(wv, swv, wv);
         float wave = wv.x() * wv.y();
         if (forNormal) {
@@ -512,7 +533,8 @@ public class SeaScapeShader  {
         uv = mul(uv, fres.x() / fres.y());
 
         // ray
-        vec3 ang = vec3(sin(time * 3.0f) * 0.1f, sin(time) * 0.2f + 0.3f, time);
+        vec3 ang = vec3(stableSinCos(time * 3.0f).x() * 0.1f,
+                stableSinCos(time).x() * 0.2f + 0.3f, time);
         vec3 ori = vec3(0.0f, 3.5f, time * 5.0f);
         vec3 dir = normalize(vec3(uv.x(), uv.y(), -2.0f));
         dir = add(dir, vec3(0f, 0f, length(uv) * 0.14f));

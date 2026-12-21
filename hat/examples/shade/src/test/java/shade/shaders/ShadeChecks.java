@@ -148,6 +148,50 @@ public class ShadeChecks {
         }
     }
 
+    @Reflect
+    private static void seaScapeTrigKernel(@MappableIface.RO Uniforms uniforms, @MappableIface.RO F32Array angles,
+                                           @MappableIface.RW F32Array output) {
+        int i = GIX();
+        // Use the same Metal floating-point mode as the SeaScape shader.
+        var trig = SeaScapeShader.stableSinCos(angles.array(i) + uniforms.iTime());
+        output.array(2 * i, trig.x());
+        output.array(2 * i + 1, trig.y());
+    }
+
+    @Reflect
+    private static void dispatchSeaScapeTrig(ComputeContext cc, Uniforms uniforms, F32Array angles, F32Array output) {
+        cc.dispatchKernel(NDRange.of1D(angles.length()), () -> seaScapeTrigKernel(uniforms, angles, output));
+    }
+
+    private static void checkSeaScapeTrig() throws IllegalAccessException {
+        float[] angles = {-8192.0f, -4097.0f, -4096.0f, -4.7f, -2.37f, -0.78f, 0.0f,
+                0.4575f, 0.78f, 1.57f, 2.37f, 3.14f, 4.7f, 4096.0f, 4097.0f, 8192.0f};
+        var accelerator = accelerator(ShadeChecks.class);
+        var uniforms = Uniforms.create(accelerator);
+        uniforms.iTime(0.0f);
+        var input = F32Array.create(accelerator, angles.length);
+        var output = F32Array.create(accelerator, 2 * angles.length);
+        input.copyFrom(angles);
+        accelerator.compute((@Reflect Compute) cc -> dispatchSeaScapeTrig(cc, uniforms, input, output));
+        for (int i = 0; i < angles.length; i++) {
+            float angle = angles[i];
+            var java = SeaScapeShader.stableSinCos(angle);
+            float metalSin = output.array(2 * i);
+            float metalCos = output.array(2 * i + 1);
+            float sin = (float) Math.sin(angle);
+            float cos = (float) Math.cos(angle);
+            float tolerance = 0.000001f;
+            if (!(Math.abs(java.x() - sin) <= tolerance && Math.abs(java.y() - cos) <= tolerance
+                    && Math.abs(metalSin - sin) <= tolerance && Math.abs(metalCos - cos) <= tolerance)) {
+                throw new AssertionError("SeaScape trigonometry at angle " + angle + " expected (" + sin + ", " + cos
+                        + "), Java (" + java.x() + ", " + java.y() + "), Metal (" + metalSin + ", " + metalCos + ")");
+            }
+            if (Math.abs(angle) <= 4096.0f && (java.x() != metalSin || java.y() != metalCos)) {
+                throw new AssertionError("SeaScape Java and Metal trigonometry differ at angle " + angle);
+            }
+        }
+    }
+
     private static void checkSpiralPole() {
         var color = SpiralShader.createPixel(vec2.vec2(64.0f), 0.75f, vec2.vec2(0.0f), vec2.vec2(48.0f, 32.0f));
         if (color.x() != 0.0f || color.y() != 0.0f || color.z() != 0.0f || color.w() != 1.0f) {
@@ -158,12 +202,17 @@ public class ShadeChecks {
     public static void main(String[] args) throws IllegalAccessException {
         checkHashTrigonometry();
         checkSeaScapeHash();
+        checkSeaScapeTrig();
         checkSpiralPole();
         List<String> failures = new ArrayList<>();
         var main = new Fixture(Main.class, JuliaShader::mainImage, Main::update, false);
         check(main, 256, 256, 0.75f, failures);
         check(main, 192, 144, 1.125f, failures);
 
+        var seaScape = new Fixture(SeaScapeShader.class, SeaScapeShader::mainImage,
+                (acc, uniforms, output, width, height) ->
+                        acc.compute((@Reflect Compute) cc -> SeaScapeShader.compute(cc, uniforms, output, width, height)),
+                true);
         var shaders = List.of(
                 new Fixture(JuliaShader.class, JuliaShader::mainImage, (acc, uniforms, output, width, height) ->
                         acc.compute((@Reflect Compute) cc -> JuliaShader.compute(cc, uniforms, output, width, height)), true),
@@ -173,8 +222,7 @@ public class ShadeChecks {
                         acc.compute((@Reflect Compute) cc -> AnimShader.compute(cc, uniforms, output, width, height)), true),
                 new Fixture(RandShader.class, RandShader::mainImage, (acc, uniforms, output, width, height) ->
                         acc.compute((@Reflect Compute) cc -> RandShader.compute(cc, uniforms, output, width, height)), true),
-                new Fixture(SeaScapeShader.class, SeaScapeShader::mainImage, (acc, uniforms, output, width, height) ->
-                        acc.compute((@Reflect Compute) cc -> SeaScapeShader.compute(cc, uniforms, output, width, height)), true),
+                seaScape,
                 new Fixture(SpiralShader.class, SpiralShader::mainImage, (acc, uniforms, output, width, height) ->
                         acc.compute((@Reflect Compute) cc -> SpiralShader.compute(cc, uniforms, output, width, height)), true),
                 new Fixture(TruchetShader.class, TruchetShader::mainImage, (acc, uniforms, output, width, height) ->
@@ -185,6 +233,8 @@ public class ShadeChecks {
             check(shader, 64, 64, 0.75f, failures);
             check(shader, 96, 72, 1.125f, failures);
         }
+        // The larger frame exercises more shallow rays near the horizon.
+        check(seaScape, 256, 256, 1.125f, failures);
         if (!failures.isEmpty()) {
             throw new AssertionError(String.join(System.lineSeparator(), failures));
         }
