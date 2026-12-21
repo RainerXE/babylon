@@ -326,6 +326,9 @@ final class MetalHATKernelBuilder extends C99HATKernelBuilder<MetalHATKernelBuil
 
     @Override
     protected String shaderMathFunction(String name) {
+        if (name.equals("powr")) {
+            return "fast::powr";
+        }
         if (!useShaderMath) {
             return name;
         }

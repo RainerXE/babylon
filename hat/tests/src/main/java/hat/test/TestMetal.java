@@ -239,6 +239,10 @@ public class TestMetal {
         output.array(13, F32.smoothstep(y, x, z));
         output.array(14, F32.smoothstep(w, w, w));
         output.array(15, vec2.smoothstep(vec2.vec2(y, w), vec2.vec2(x, w), vec2.vec2(z, w)).y());
+        output.array(16, F32.powr(w - w, z));
+        output.array(17, F32.powr(x / x, z));
+        output.array(18, F32.powr(x / y, 0.65f));
+        output.array(19, F32.powr(x / y, z));
     }
 
     @Reflect
@@ -255,7 +259,7 @@ public class TestMetal {
         input.fragColor().y(4.0f);
         input.fragColor().z(2.5f);
         input.fragColor().w(-3.0f);
-        var expected = F32Array.create(accelerator, 16);
+        var expected = F32Array.create(accelerator, 20);
         var output = F32Array.create(accelerator, expected.length());
         shaderMath(input, expected);
         accelerator.compute(cc -> runShaderMath(cc, input, output));

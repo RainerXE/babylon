@@ -1151,7 +1151,7 @@ public abstract class C99HATKernelBuilder<T extends C99HATKernelBuilder<T>> exte
     }
 
     protected String shaderMathFunction(String name) {
-        return name;
+        return name.equals("powr") ? "pow" : name;
     }
 
     private VarTable.HATOpAttribute getDeviceRegion(CoreOp.VarOp varOp) {

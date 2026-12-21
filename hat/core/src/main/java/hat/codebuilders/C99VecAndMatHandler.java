@@ -125,7 +125,7 @@ public class C99VecAndMatHandler {
                             .paren(_ -> bldr.recurse(invoke.opFromFirstOperandOrNull())));
             case "atan" -> nameAndArgs(invoke, bldr.shaderMathFunction(invoke.operandCount() > 1 ? "atan2" : "atan"), bldr);
             case "inversesqrt" -> nameAndArgs(invoke, "rsqrt", bldr);// inversesqrt(...)->rsqrt(...)
-            case "cos", "sqrt", "sin", "exp", "pow", "min", "max", "log", "smoothstep", "clamp", "floor", "step",
+            case "cos", "sqrt", "sin", "exp", "pow", "powr", "min", "max", "log", "smoothstep", "clamp", "floor", "step",
                  "mix" -> nameAndArgs(invoke, bldr.shaderMathFunction(invoke.name()), bldr);
             case "abs" -> nameAndArgs(invoke, "fabs", bldr);// abs(...)->fabs(...)
             case "mod" -> mangledNameAndArgs(invoke, bldr); //mod(...) -> float_mod_float_float(...)

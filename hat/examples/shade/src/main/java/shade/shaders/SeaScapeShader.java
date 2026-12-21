@@ -337,16 +337,14 @@ public class SeaScapeShader  {
         return m;
     }
     @Reflect public static  float hash(vec2 p) {
-        // The noise lattice uses integer coordinates. The sine hash magnifies
-        // differences in FP32 sine, especially in the distant wave octaves.
-        long mask = 0xffff_ffffL;
-        long h = ((long) (int) p.x() * 0x1f123bb5L + (long) (int) p.y() * 0x5f356495L) & mask;
-        // MurmurHash3's 32-bit finalizer, using signed multipliers and masking
-        // in long arithmetic so the products stay defined in Metal as well.
-        h = ((h ^ (h >> 16)) * 0x85ebca6b) & mask;
-        h = ((h ^ (h >> 13)) * 0xc2b2ae35) & mask;
-        h ^= h >> 16;
-        return (float) (h >> 8) * 0x1.0p-24f;
+        // The lattice hash uses the low 32 bits of each product. Widen the
+        // signed products to avoid overflow in generated code, then narrow
+        // immediately so the device compiler can use 32-bit instructions.
+        int h = (int) ((long) (int) p.x() * 0x1f123bb5L + (long) (int) p.y() * 0x5f356495L);
+        h = (int) ((long) (h ^ ((h >> 16) & 0xffff)) * 0x85ebca6b);
+        h = (int) ((long) (h ^ ((h >> 13) & 0x7ffff)) * 0xc2b2ae35);
+        h ^= (h >> 16) & 0xffff;
+        return (float) ((h >> 8) & 0xffffff) * 0x1.0p-24f;
     }
 
     @Reflect public static  float noise(vec2 p) {
@@ -382,11 +380,22 @@ public class SeaScapeShader  {
 
 
     @Reflect public static  float sea_octave(vec2 uv, float choppy) {
+        return seaOctave(uv, choppy, false);
+    }
+
+    @Reflect
+    private static float seaOctave(vec2 uv, float choppy, boolean forNormal) {
         uv = add(uv, noise(uv));
         vec2 wv = sub(1.0f, abs(sin(uv)));
         vec2 swv = abs(cos(uv));
         wv = mix(wv, swv, wv);
-        return pow(1.0f - pow(wv.x() * wv.y(), 0.65f), choppy);
+        float wave = wv.x() * wv.y();
+        if (forNormal) {
+            // The detailed map shades an already located intersection. The
+            // ray march needs precise powers for its sign and exit tests.
+            return F32.powr(max(1.0f - F32.powr(wave, 0.65f), 0.0f), choppy);
+        }
+        return pow(1.0f - pow(wave, 0.65f), choppy);
     }
 
 
@@ -421,8 +430,8 @@ public class SeaScapeShader  {
         float d;
         float h = 0.0f;
         for (int i = 0; i < ITER_FRAGMENT; i++) {
-            d = sea_octave(mul(add(uv, SEA_TIME(ftime)), freq), choppy);
-            d += sea_octave(mul(sub(uv, SEA_TIME(ftime)), freq), choppy);
+            d = seaOctave(mul(add(uv, SEA_TIME(ftime)), freq), choppy, true);
+            d += seaOctave(mul(sub(uv, SEA_TIME(ftime)), freq), choppy, true);
             h += d * amp;
             uv = mul(uv, octave_m);
             freq *= 1.9f;
