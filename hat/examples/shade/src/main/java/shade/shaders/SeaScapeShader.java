@@ -323,6 +323,18 @@ public class SeaScapeShader  {
         if (abs(angle) <= 4096.0f) {
             return vec2(ShaderMath.hashTrig(angle, 0), ShaderMath.hashTrig(angle, 1));
         }
+        if (abs(angle) <= 0x1.0p20f) {
+            float scaled = angle * 0.6366197723675814f;
+            int quadrant = (int) (scaled + (scaled < 0.0f ? -0.5f : 0.5f));
+            // Split the quadrant so both products with the leading pi/2 term
+            // are exact. The positive correction cancels the leading term's excess.
+            int high = quadrant & 0xffff_ff00;
+            int low = quadrant - high;
+            final float piOverTwoHigh = 1.57080078125f;
+            float reduced = ((angle - high * piOverTwoHigh) - low * piOverTwoHigh)
+                    + quadrant * 0.0000044544551033807687f;
+            return vec2(ShaderMath.hashTrig(reduced, quadrant), ShaderMath.hashTrig(reduced, quadrant + 1));
+        }
         return vec2(sin(angle), cos(angle));
     }
 
@@ -389,34 +401,86 @@ public class SeaScapeShader  {
     }
 
 
-    @Reflect public static  float sea_octave(vec2 uv, float choppy) {
-        return seaOctave(uv, choppy, false);
+    @Reflect
+    public static float sea_octave(vec2 uv, float choppy) {
+        uv = add(uv, noise(uv));
+        vec2 trigX = stableSinCos(uv.x());
+        vec2 trigY = stableSinCos(uv.y());
+        vec2 wv = sub(1.0f, abs(vec2(trigX.x(), trigY.x())));
+        vec2 swv = abs(vec2(trigX.y(), trigY.y()));
+        wv = mix(wv, swv, wv);
+        float wave = wv.x() * wv.y();
+        return wavePower(1.0f - wavePower(wave, 0.65f), choppy);
     }
 
     @Reflect
-    private static float seaOctave(vec2 uv, float choppy, boolean forNormal) {
-        uv = add(uv, noise(uv));
-        vec2 waveSin;
-        vec2 waveCos;
-        if (forNormal) {
-            waveSin = sin(uv);
-            waveCos = cos(uv);
-        } else {
-            vec2 trigX = stableSinCos(uv.x());
-            vec2 trigY = stableSinCos(uv.y());
-            waveSin = vec2(trigX.x(), trigY.x());
-            waveCos = vec2(trigX.y(), trigY.y());
+    static float wavePower(float base, float power) {
+        // The wave maps use bases in [0, 1] and exponents in [0.65, 4].
+        // Sharing the approximation keeps both the ray march and the small
+        // height differences used for normals consistent across backends.
+        if (base < 0x1.0p-56f) {
+            return 0.0f;
         }
-        vec2 wv = sub(1.0f, abs(waveSin));
-        vec2 swv = abs(waveCos);
-        wv = mix(wv, swv, wv);
-        float wave = wv.x() * wv.y();
-        if (forNormal) {
-            // The detailed map shades an already located intersection. The
-            // ray march needs precise powers for its sign and exit tests.
-            return F32.powr(max(1.0f - F32.powr(wave, 0.65f), 0.0f), choppy);
+        // Normalize to [sqrt(1/2), sqrt(2)] using exact powers of two.
+        int baseExponent = 0;
+        if (base < 0x1.0p-4f) {
+            if (base < 0x1.0p-32f) {
+                base *= 0x1.0p32f;
+                baseExponent -= 32;
+            }
+            if (base < 0x1.0p-16f) {
+                base *= 0x1.0p16f;
+                baseExponent -= 16;
+            }
+            if (base < 0x1.0p-8f) {
+                base *= 0x1.0p8f;
+                baseExponent -= 8;
+            }
+            if (base < 0x1.0p-4f) {
+                base *= 0x1.0p4f;
+                baseExponent -= 4;
+            }
         }
-        return pow(1.0f - pow(wave, 0.65f), choppy);
+        if (base < 0x1.0p-2f) {
+            base *= 0x1.0p2f;
+            baseExponent -= 2;
+        }
+        if (base < 0.5f) {
+            base *= 2.0f;
+            baseExponent -= 1;
+        }
+        if (base < 0.70710677f) {
+            base *= 2.0f;
+            baseExponent -= 1;
+        }
+
+        // log2(base) = 2/ln(2) * atanh((base-1)/(base+1)).
+        float u = (base - 1.0f) / (base + 1.0f);
+        float u2 = u * u;
+        float logMantissa = (2.8853900817779268f * u) * (1.0f + u2 * (1.0f / 3.0f
+                + u2 * (1.0f / 5.0f + u2 * (1.0f / 7.0f + u2 * (1.0f / 9.0f)))));
+        float logPower = power * (baseExponent + logMantissa);
+        int exponent = (int) (logPower - 0.5f);
+        float x = (logPower - exponent) * 0.6931471805599453f;
+        // Taylor expansion of exp(x) for |x| <= ln(2)/2.
+        float result = 1.0f + x * (1.0f + x * (0.5f + x * (1.0f / 6.0f
+                + x * (1.0f / 24.0f + x * (1.0f / 120.0f + x * (1.0f / 720.0f
+                + x * (1.0f / 5040.0f)))))));
+        int scale = -exponent;
+        if (scale >= 126) {
+            // Such small powers contribute no representable change to the wave height.
+            return 0.0f;
+        }
+        if (scale >= 8) {
+            result *= (scale & 64) != 0 ? 0x1.0p-64f : 1.0f;
+            result *= (scale & 32) != 0 ? 0x1.0p-32f : 1.0f;
+            result *= (scale & 16) != 0 ? 0x1.0p-16f : 1.0f;
+            result *= (scale & 8) != 0 ? 0x1.0p-8f : 1.0f;
+        }
+        result *= (scale & 4) != 0 ? 0x1.0p-4f : 1.0f;
+        result *= (scale & 2) != 0 ? 0x1.0p-2f : 1.0f;
+        result *= (scale & 1) != 0 ? 0x1.0p-1f : 1.0f;
+        return result;
     }
 
 
@@ -451,8 +515,8 @@ public class SeaScapeShader  {
         float d;
         float h = 0.0f;
         for (int i = 0; i < ITER_FRAGMENT; i++) {
-            d = seaOctave(mul(add(uv, SEA_TIME(ftime)), freq), choppy, true);
-            d += seaOctave(mul(sub(uv, SEA_TIME(ftime)), freq), choppy, true);
+            d = sea_octave(mul(add(uv, SEA_TIME(ftime)), freq), choppy);
+            d += sea_octave(mul(sub(uv, SEA_TIME(ftime)), freq), choppy);
             h += d * amp;
             uv = mul(uv, octave_m);
             freq *= 1.9f;

@@ -40,6 +40,7 @@ import shade.Main;
 import java.lang.invoke.MethodHandles;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.stream.IntStream;
 
 import static hat.KernelContext.GIX;
 
@@ -57,6 +58,8 @@ public class ShadeChecks {
     }
 
     private record Fixture(Class<?> entryPoint, Shader shader, Dispatch dispatch, boolean invertY) { }
+
+    private record RgbErrors(int mismatches, float maxError) { }
 
     private static Accelerator accelerator(Class<?> shader) throws IllegalAccessException {
         var accelerator = new Accelerator(MethodHandles.privateLookupIn(shader, MethodHandles.lookup()), Backend.FIRST);
@@ -79,17 +82,23 @@ public class ShadeChecks {
         uniforms.iFrame(1);
         var output = F32Array.create(accelerator, 3 * width * height);
         fixture.dispatch().run(accelerator, uniforms, output, width, height);
+        float[] actual = new float[output.length()];
+        output.copyTo(actual);
 
         String workload = fixture.entryPoint().getSimpleName() + " " + width + "x" + height + " at " + time;
-        int mismatches = 0;
-        float maxError = 0.0f;
-        for (int y = 0; y < height; y++) {
+        var rows = IntStream.range(0, height);
+        if (width >= 512 && height >= 512) {
+            rows = rows.parallel();
+        }
+        var errors = rows.mapToObj(y -> {
+            int mismatches = 0;
+            float maxError = 0.0f;
             int fragmentY = fixture.invertY() ? height - y : y;
             for (int x = 0; x < width; x++) {
                 var color = fixture.shader().pixel(uniforms, vec4.vec4(0.0f), vec2.vec2(x, fragmentY));
                 float[] expected = {color.x(), color.y(), color.z()};
                 for (int lane = 0; lane < expected.length; lane++) {
-                    float error = Math.abs(expected[lane] - output.array(3 * (y * width + x) + lane));
+                    float error = Math.abs(expected[lane] - actual[3 * (y * width + x) + lane]);
                     if (!(error <= TOLERANCE)) {
                         mismatches++;
                     }
@@ -98,11 +107,14 @@ public class ShadeChecks {
                     }
                 }
             }
-        }
-        if (mismatches == 0) {
-            IO.println(workload + " matched Java, maximum error " + maxError);
+            return new RgbErrors(mismatches, maxError);
+        }).reduce(new RgbErrors(0, 0.0f), (left, right) ->
+                new RgbErrors(left.mismatches() + right.mismatches(), Math.max(left.maxError(), right.maxError())));
+        if (errors.mismatches() == 0) {
+            IO.println(workload + " matched Java, maximum error " + errors.maxError());
         } else {
-            failures.add(workload + " had " + mismatches + " RGB mismatches, maximum finite error " + maxError);
+            failures.add(workload + " had " + errors.mismatches() + " RGB mismatches, maximum finite error "
+                    + errors.maxError());
         }
     }
 
@@ -164,8 +176,9 @@ public class ShadeChecks {
     }
 
     private static void checkSeaScapeTrig() throws IllegalAccessException {
-        float[] angles = {-8192.0f, -4097.0f, -4096.0f, -4.7f, -2.37f, -0.78f, 0.0f,
-                0.4575f, 0.78f, 1.57f, 2.37f, 3.14f, 4.7f, 4096.0f, 4097.0f, 8192.0f};
+        float[] angles = {-0x1.0p21f, -0x1.0p20f, -262144.125f, -8192.0f, -4097.0f, -4096.0f,
+                -4.7f, -2.37f, -0.78f, 0.0f, 0.4575f, 0.78f, 1.57f, 2.37f, 3.14f, 4.7f,
+                4096.0f, 4097.0f, 8192.0f, 262144.125f, 0x1.0p20f, 0x1.0p21f};
         var accelerator = accelerator(ShadeChecks.class);
         var uniforms = Uniforms.create(accelerator);
         uniforms.iTime(0.0f);
@@ -186,8 +199,49 @@ public class ShadeChecks {
                 throw new AssertionError("SeaScape trigonometry at angle " + angle + " expected (" + sin + ", " + cos
                         + "), Java (" + java.x() + ", " + java.y() + "), Metal (" + metalSin + ", " + metalCos + ")");
             }
-            if (Math.abs(angle) <= 4096.0f && (java.x() != metalSin || java.y() != metalCos)) {
+            if (Math.abs(angle) <= 0x1.0p20f && (java.x() != metalSin || java.y() != metalCos)) {
                 throw new AssertionError("SeaScape Java and Metal trigonometry differ at angle " + angle);
+            }
+        }
+    }
+
+    @Reflect
+    private static void seaScapePowerKernel(@MappableIface.RO Uniforms uniforms, @MappableIface.RO F32Array inputs,
+                                            @MappableIface.RW F32Array output) {
+        int i = GIX();
+        // Select the same Metal floating-point mode as the SeaScape shader.
+        output.array(i, SeaScapeShader.wavePower(inputs.array(2 * i) + uniforms.iTime(), inputs.array(2 * i + 1)));
+    }
+
+    @Reflect
+    private static void dispatchSeaScapePower(ComputeContext cc, Uniforms uniforms, F32Array inputs, F32Array output) {
+        cc.dispatchKernel(NDRange.of1D(output.length()), () -> seaScapePowerKernel(uniforms, inputs, output));
+    }
+
+    private static void checkSeaScapePower() throws IllegalAccessException {
+        float[] bases = {0.0f, 0x1.0p-60f, 0x1.0p-56f, 0x1.0p-48f, 0x1.0p-24f, 0.000123f, 0.02357f,
+                0.0625f, 0.125f, 0.25001f, 0.499897f, 0.5f, 0.70710677f, 0.90007f, 0.99999f, 1.0f};
+        float[] powers = {0.65f, 2.2288f, 2.536f, 2.92f, 3.4f, 4.0f};
+        int count = bases.length * powers.length;
+        var accelerator = accelerator(ShadeChecks.class);
+        var uniforms = Uniforms.create(accelerator);
+        uniforms.iTime(0.0f);
+        var input = F32Array.create(accelerator, 2 * count);
+        var output = F32Array.create(accelerator, count);
+        for (int i = 0; i < count; i++) {
+            input.array(2 * i, bases[i / powers.length]);
+            input.array(2 * i + 1, powers[i % powers.length]);
+        }
+        accelerator.compute((@Reflect Compute) cc -> dispatchSeaScapePower(cc, uniforms, input, output));
+        for (int i = 0; i < count; i++) {
+            float base = bases[i / powers.length];
+            float exponent = powers[i % powers.length];
+            float expected = (float) Math.pow(base, exponent);
+            float java = SeaScapeShader.wavePower(base, exponent);
+            float metal = output.array(i);
+            if (!(Math.abs(java - expected) <= 0.0000002f) || java != metal) {
+                throw new AssertionError("SeaScape wave power " + base + "^" + exponent + " expected "
+                        + expected + ", Java " + java + ", Metal " + metal);
             }
         }
     }
@@ -203,6 +257,7 @@ public class ShadeChecks {
         checkHashTrigonometry();
         checkSeaScapeHash();
         checkSeaScapeTrig();
+        checkSeaScapePower();
         checkSpiralPole();
         List<String> failures = new ArrayList<>();
         var main = new Fixture(Main.class, JuliaShader::mainImage, Main::update, false);
@@ -235,6 +290,13 @@ public class ShadeChecks {
         }
         // The larger frame exercises more shallow rays near the horizon.
         check(seaScape, 256, 256, 1.125f, failures);
+        if (List.of(args).contains("--large-seascape")) {
+            for (int size : new int[]{512, 1024}) {
+                for (float time : new float[]{0.75f, 1.125f, 2.5f, 7.0f, 5400.0f}) {
+                    check(seaScape, size, size, time, failures);
+                }
+            }
+        }
         if (!failures.isEmpty()) {
             throw new AssertionError(String.join(System.lineSeparator(), failures));
         }
