@@ -211,12 +211,15 @@ public class ShadeChecks {
                                             @MappableIface.RW F32Array output) {
         int i = GIX();
         // Select the same Metal floating-point mode as the SeaScape shader.
-        output.array(i, SeaScapeShader.wavePower(inputs.array(2 * i) + uniforms.iTime(), inputs.array(2 * i + 1)));
+        float base = inputs.array(2 * i) + uniforms.iTime();
+        float exponent = inputs.array(2 * i + 1);
+        output.array(2 * i, SeaScapeShader.wavePower(base, exponent));
+        output.array(2 * i + 1, SeaScapeShader.wavePowerWithLog(base, exponent, true));
     }
 
     @Reflect
     private static void dispatchSeaScapePower(ComputeContext cc, Uniforms uniforms, F32Array inputs, F32Array output) {
-        cc.dispatchKernel(NDRange.of1D(output.length()), () -> seaScapePowerKernel(uniforms, inputs, output));
+        cc.dispatchKernel(NDRange.of1D(output.length() / 2), () -> seaScapePowerKernel(uniforms, inputs, output));
     }
 
     private static void checkSeaScapePower() throws IllegalAccessException {
@@ -228,7 +231,7 @@ public class ShadeChecks {
         var uniforms = Uniforms.create(accelerator);
         uniforms.iTime(0.0f);
         var input = F32Array.create(accelerator, 2 * count);
-        var output = F32Array.create(accelerator, count);
+        var output = F32Array.create(accelerator, 2 * count);
         for (int i = 0; i < count; i++) {
             input.array(2 * i, bases[i / powers.length]);
             input.array(2 * i + 1, powers[i % powers.length]);
@@ -239,16 +242,25 @@ public class ShadeChecks {
             float exponent = powers[i % powers.length];
             float expected = (float) Math.pow(base, exponent);
             float java = SeaScapeShader.wavePower(base, exponent);
-            float metal = output.array(i);
+            float metal = output.array(2 * i);
             if (!(Math.abs(java - expected) <= 0.0000002f) || java != metal) {
                 throw new AssertionError("SeaScape wave power " + base + "^" + exponent + " expected "
                         + expected + ", Java " + java + ", Metal " + metal);
+            }
+            float offset = SeaScapeShader.wavePowerWithLog(base, exponent, true);
+            float metalOffset = output.array(2 * i + 1);
+            if (!(Math.abs(offset - expected) <= 0.0000002f) || offset != metalOffset) {
+                throw new AssertionError("SeaScape offset wave power " + base + "^" + exponent + " expected "
+                        + expected + ", Java " + offset + ", Metal " + metalOffset);
             }
         }
     }
 
     private static void checkSeaScapeVector(String label, vec3 actual, vec3 expected) {
-        float tolerance = 0.000001f;
+        checkSeaScapeVector(label, actual, expected, 0.000001f);
+    }
+
+    private static void checkSeaScapeVector(String label, vec3 actual, vec3 expected, float tolerance) {
         if (!(Math.abs(actual.x() - expected.x()) <= tolerance && Math.abs(actual.y() - expected.y()) <= tolerance
                 && Math.abs(actual.z() - expected.z()) <= tolerance)) {
             throw new AssertionError(label + " expected " + expected + ", got " + actual);
@@ -275,10 +287,11 @@ public class ShadeChecks {
                 vec3.vec3(0)), vec3.vec3(0.0f, 1003.5f, origin.z()));
 
         var resolution = vec2.vec2(512);
+        // The water samples use the offset polynomial. Keep their reference colors.
         checkSeaScapeVector("SeaScape water", SeaScapeShader.samplePixel(resolution, frame, vec2.vec2(256, 200),
-                origin, rotation, originResidual), vec3.vec3(0x1.66935ap-4f, 0x1.ba012p-3f, 0x1.663e64p-2f));
+                origin, rotation, originResidual), vec3.vec3(0x1.66935ap-4f, 0x1.ba012p-3f, 0x1.663e64p-2f), 0.00005f);
         checkSeaScapeVector("SeaScape horizon", SeaScapeShader.samplePixel(resolution, frame, vec2.vec2(256, 440),
-                origin, rotation, originResidual), vec3.vec3(0x1.e02838p-2f, 0x1.300cb4p-1f, 0x1.62f3f8p-1f));
+                origin, rotation, originResidual), vec3.vec3(0x1.e02838p-2f, 0x1.300cb4p-1f, 0x1.62f3f8p-1f), 0.00005f);
         checkSeaScapeVector("SeaScape sky", SeaScapeShader.samplePixel(resolution, frame, vec2.vec2(256, 500),
                 origin, rotation, originResidual), vec3.vec3(0x1.385cfcp-1f, 0x1.a36e84p-1f, 0x1.f9b156p-1f));
     }
@@ -324,6 +337,50 @@ public class ShadeChecks {
         }
     }
 
+    private static void checkSeaScapeOffsetMath() {
+        float minMantissa = 0.70710677f;
+        float maxMantissa = 2.0f * minMantissa;
+        for (int i = 0; i <= 4096; i++) {
+            float mantissa = minMantissa + (maxMantissa - minMantissa) * (i / 4096.0f);
+            double expected = Math.log(mantissa) / Math.log(2.0);
+            if (!(Math.abs(SeaScapeShader.offsetLog2(mantissa) - expected) <= 0.00000012)) {
+                throw new AssertionError("SeaScape offset logarithm differs at mantissa " + mantissa);
+            }
+        }
+
+        vec2[] coordinates = {vec2.vec2(0.125f, 0.375f), vec2.vec2(-1.0f, -0.75f),
+                vec2.vec2(-4095.75f, 4096.25f), vec2.vec2(0x1.00001p20f, -0x1.00001p20f)};
+        for (var uv : coordinates) {
+            for (float choppy : new float[]{2.2288f, 4.0f}) {
+                float reference = SeaScapeShader.sea_octave(uv, choppy);
+                float offset = SeaScapeShader.waveOctave(uv, choppy, true);
+                if (!(Math.abs(offset - reference) <= 0.000001f)) {
+                    throw new AssertionError("SeaScape offset octave differs at " + uv);
+                }
+            }
+        }
+
+        checkSeaScapeOffsetHeights(1.125f, vec3.vec3(0.75f, 0.6f, -3.2f), 0.015625f);
+        checkSeaScapeOffsetHeights(7.0f, vec3.vec3(-121.3f, 0.3f, 66.75f), 0.25f);
+        checkSeaScapeOffsetHeights(5400.0f, vec3.vec3(1.25f, 0.5f, 8135.0f), 0.03125f);
+        checkSeaScapeVector("SeaScape normal from offset heights",
+                SeaScapeShader.normalFromHeights(0.75f, 0.5f, 0.25f, vec2.vec2(0.75f, 1.0f)),
+                vec3.vec3(-1.0f / 3.0f, 2.0f / 3.0f, -2.0f / 3.0f));
+    }
+
+    private static void checkSeaScapeOffsetHeights(float frame, vec3 point, float epsilon) {
+        float waveTime = SeaScapeShader.SEA_TIME(frame);
+        var x = vec3.vec3(point.x() + epsilon, point.y(), point.z());
+        var z = vec3.vec3(point.x(), point.y(), point.z() + epsilon);
+        float xReference = SeaScapeShader.waveHeight(waveTime, x, 0.0f, 0, SeaScapeShader.ITER_FRAGMENT);
+        float zReference = SeaScapeShader.waveHeight(waveTime, z, 0.0f, 0, SeaScapeShader.ITER_FRAGMENT);
+        var heights = SeaScapeShader.offsetWaveHeights(waveTime, point, epsilon);
+        if (!(Math.abs(heights.x() - xReference) <= 0.000001f
+                && Math.abs(heights.y() - zReference) <= 0.000001f)) {
+            throw new AssertionError("SeaScape paired offset heights differ at time " + frame + " and point " + point);
+        }
+    }
+
     private static void checkSpiralPole() {
         var color = SpiralShader.createPixel(vec2.vec2(64.0f), 0.75f, vec2.vec2(0.0f), vec2.vec2(48.0f, 32.0f));
         if (color.x() != 0.0f || color.y() != 0.0f || color.z() != 0.0f || color.w() != 1.0f) {
@@ -338,6 +395,7 @@ public class ShadeChecks {
         checkSeaScapePower();
         checkSeaScapeRays();
         checkSeaScapeWaveReuse();
+        checkSeaScapeOffsetMath();
         checkSpiralPole();
         List<String> failures = new ArrayList<>();
         var main = new Fixture(Main.class, JuliaShader::mainImage, Main::update, false);

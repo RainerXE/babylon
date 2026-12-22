@@ -403,6 +403,11 @@ public class SeaScapeShader  {
 
     @Reflect
     public static float sea_octave(vec2 uv, float choppy) {
+        return waveOctave(uv, choppy, false);
+    }
+
+    @Reflect
+    static float waveOctave(vec2 uv, float choppy, boolean offset) {
         uv = add(uv, noise(uv));
         vec2 trigX = stableSinCos(uv.x());
         vec2 trigY = stableSinCos(uv.y());
@@ -410,11 +415,17 @@ public class SeaScapeShader  {
         vec2 swv = abs(vec2(trigX.y(), trigY.y()));
         wv = mix(wv, swv, wv);
         float wave = wv.x() * wv.y();
-        return wavePower(1.0f - wavePower(wave, 0.65f), choppy);
+        float base = 1.0f - wavePowerWithLog(wave, 0.65f, offset);
+        return wavePowerWithLog(base, choppy, offset);
     }
 
     @Reflect
     static float wavePower(float base, float power) {
+        return wavePowerWithLog(base, power, false);
+    }
+
+    @Reflect
+    static float wavePowerWithLog(float base, float power, boolean offset) {
         // The wave maps use bases in [0, 1] and exponents in [0.65, 4].
         // Sharing the approximation keeps both the ray march and the small
         // height differences used for normals consistent across backends.
@@ -432,11 +443,16 @@ public class SeaScapeShader  {
             baseExponent -= 1;
         }
 
-        // log2(base) = 2/ln(2) * atanh((base-1)/(base+1)).
-        float u = (base - 1.0f) / (base + 1.0f);
-        float u2 = u * u;
-        float logMantissa = (2.8853900817779268f * u) * (1.0f + u2 * (1.0f / 3.0f
-                + u2 * (1.0f / 5.0f + u2 * (1.0f / 7.0f + u2 * (1.0f / 9.0f)))));
+        float logMantissa;
+        if (offset) {
+            logMantissa = offsetLog2(base);
+        } else {
+            // log2(base) = 2/ln(2) * atanh((base-1)/(base+1)).
+            float u = (base - 1.0f) / (base + 1.0f);
+            float u2 = u * u;
+            logMantissa = (2.8853900817779268f * u) * (1.0f + u2 * (1.0f / 3.0f
+                    + u2 * (1.0f / 5.0f + u2 * (1.0f / 7.0f + u2 * (1.0f / 9.0f)))));
+        }
         float logPower = power * (baseExponent + logMantissa);
         int exponent = (int) (logPower - 0.5f);
         float x = (logPower - exponent) * 0.6931471805599453f;
@@ -451,6 +467,23 @@ public class SeaScapeShader  {
         }
         // A zero fraction and biased exponent 127 - scale encode 2^-scale.
         return result * F32.fromIntBits((127 - scale) << 23);
+    }
+
+    @Reflect
+    static float offsetLog2(float mantissa) {
+        // Approximate log2(1 + delta) / delta on the normalized mantissa
+        // interval [sqrt(1/2), sqrt(2)] so offset samples avoid division.
+        float delta = mantissa - 1.0f;
+        float polynomial = 0.12310968467f;
+        polynomial = -0.20586188051f + delta * polynomial;
+        polynomial = 0.21607822552f + delta * polynomial;
+        polynomial = -0.23916988140f + delta * polynomial;
+        polynomial = 0.28790326092f + delta * polynomial;
+        polynomial = -0.36069326814f + delta * polynomial;
+        polynomial = 0.48091075346f + delta * polynomial;
+        polynomial = -0.72134746825f + delta * polynomial;
+        polynomial = 1.4426950036f + delta * polynomial;
+        return delta * polynomial;
     }
 
 
@@ -523,10 +556,46 @@ public class SeaScapeShader  {
     static vec3 normalFromCenter(float waveTime, vec3 point, float epsilon, float centerResidual) {
         vec3 offsetX = vec3(point.x() + epsilon, point.y(), point.z());
         vec3 offsetZ = vec3(point.x(), point.y(), point.z() + epsilon);
-        float xResidual = point.y() - waveHeight(waveTime, offsetX, 0.0f, 0, ITER_FRAGMENT);
-        float zResidual = point.y() - waveHeight(waveTime, offsetZ, 0.0f, 0, ITER_FRAGMENT);
+        vec2 heights = vec2(waveHeight(waveTime, offsetX, 0.0f, 0, ITER_FRAGMENT),
+                waveHeight(waveTime, offsetZ, 0.0f, 0, ITER_FRAGMENT));
+        return normalFromHeights(point.y(), epsilon, centerResidual, heights);
+    }
+
+    @Reflect
+    static vec3 normalFromHeights(float y, float epsilon, float centerResidual, vec2 heights) {
+        float xResidual = y - heights.x();
+        float zResidual = y - heights.y();
         return normalize(vec3(xResidual - centerResidual, epsilon, zResidual - centerResidual));
     }
+
+    @Reflect
+    static vec2 offsetWaveHeights(float waveTime, vec3 point, float epsilon) {
+        mat2 octaveTransform = mat2(1.6f, 1.2f, -1.2f, 1.6f);
+        vec2 uvX = vec2((point.x() + epsilon) * 0.75f, point.z());
+        vec2 uvZ = vec2(point.x() * 0.75f, point.z() + epsilon);
+        float heightX = 0.0f;
+        float heightZ = 0.0f;
+        float frequency = SEA_FREQ;
+        float amplitude = SEA_HEIGHT;
+        float choppy = SEA_CHOPPY;
+        for (int i = 0; i < ITER_FRAGMENT; i++) {
+            float waveX = waveOctave(mul(add(uvX, waveTime), frequency), choppy, true);
+            waveX += waveOctave(mul(sub(uvX, waveTime), frequency), choppy, true);
+            heightX += waveX * amplitude;
+
+            float waveZ = waveOctave(mul(add(uvZ, waveTime), frequency), choppy, true);
+            waveZ += waveOctave(mul(sub(uvZ, waveTime), frequency), choppy, true);
+            heightZ += waveZ * amplitude;
+
+            uvX = mul(uvX, octaveTransform);
+            uvZ = mul(uvZ, octaveTransform);
+            frequency *= 1.9f;
+            amplitude *= 0.22f;
+            choppy = mix(choppy, 1.0f, 0.2f);
+        }
+        return vec2(heightX, heightZ);
+    }
+
     @Reflect
     public static vec3 heightMapTracingVec3(float ftime, vec3 ori, vec3 dir, vec3 p) {
         vec4 surface = traceSurface(SEA_TIME(ftime), ori, dir, map(ftime, ori));
@@ -600,7 +669,7 @@ public class SeaScapeShader  {
         float center = waveHeight(waveTime, p, surface.w(), ITER_GEOMETRY, ITER_FRAGMENT);
         vec3 dist = sub(p, origin);
         float epsilon = dot(dist, dist) * (0.1f / fres.x());
-        vec3 n = normalFromCenter(waveTime, p, epsilon, p.y() - center);
+        vec3 n = normalFromHeights(p.y(), epsilon, p.y() - center, offsetWaveHeights(waveTime, p, epsilon));
         vec3 light = normalize(vec3(0.0f, 1.0f, 0.8f));
 
         // color
