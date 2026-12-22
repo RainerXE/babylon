@@ -273,6 +273,43 @@ public class TestMetal {
     }
 
     @Reflect
+    private static void floatBits(@MappableIface.RO F32Array floats, @MappableIface.RO S32Array ints,
+                                  @MappableIface.RW S32Array bits, @MappableIface.RW F32Array values) {
+        int i = GIX();
+        bits.array(i, F32.toRawIntBits(floats.array(i)));
+        values.array(i, F32.fromIntBits(ints.array(i)));
+    }
+
+    @Reflect
+    private static void runFloatBits(ComputeContext cc, F32Array floats, S32Array ints, S32Array bits,
+                                     F32Array values) {
+        cc.dispatchKernel(NDRange.of1D(ints.length()), () -> floatBits(floats, ints, bits, values));
+    }
+
+    @HatTest
+    @Reflect
+    public static void testFloatBits() {
+        int[] patterns = {0, 0x8000_0000, 0x0000_0001, 0x0080_0000, 0x3f80_0000, 0xbf00_0000,
+                0x7f7f_ffff, 0x7f80_0000, 0xff80_0000, 0x7fc1_2345};
+        var accelerator = accelerator();
+        var floats = F32Array.create(accelerator, patterns.length);
+        var ints = S32Array.create(accelerator, patterns.length);
+        var bits = S32Array.create(accelerator, patterns.length);
+        var values = F32Array.create(accelerator, patterns.length);
+        for (int i = 0; i < patterns.length; i++) {
+            floats.array(i, Float.intBitsToFloat(patterns[i]));
+            ints.array(i, patterns[i]);
+            assertEquals(patterns[i], F32.toRawIntBits(floats.array(i)));
+            assertEquals(patterns[i], Float.floatToRawIntBits(F32.fromIntBits(patterns[i])));
+        }
+        accelerator.compute(cc -> runFloatBits(cc, floats, ints, bits, values));
+        for (int i = 0; i < patterns.length; i++) {
+            assertEquals(patterns[i], bits.array(i));
+            assertEquals(patterns[i], Float.floatToRawIntBits(values.array(i)));
+        }
+    }
+
+    @Reflect
     private static void simdGroupHalf(F16Array left, F16Array right, F32Array output, int inner) {
         int row = GIY() * 8;
         int col = GIX() / WRS() * 8;

@@ -807,6 +807,15 @@ public class CudaHATKernelBuilder extends C99HATKernelBuilder<CudaHATKernelBuild
     }
 
     @Override
+    protected String shaderMathFunction(String name) {
+        return switch (name) {
+            case "toRawIntBits" -> "__float_as_int";
+            case "fromIntBits" -> "__int_as_float";
+            default -> super.shaderMathFunction(name);
+        };
+    }
+
+    @Override
     protected String mapMathIntrinsic(String hatMathIntrinsicName) {
         return MATH_FUNCTIONS.getOrDefault(hatMathIntrinsicName, hatMathIntrinsicName);
     }

@@ -47,6 +47,14 @@ public interface F32 {
         return (float) Math.pow(base, exponent);
     }
 
+    static int toRawIntBits(float value) {
+        return Float.floatToRawIntBits(value);
+    }
+
+    static float fromIntBits(int bits) {
+        return Float.intBitsToFloat(bits);
+    }
+
     static float smoothstep(float edge0, float edge1, float x){
         float t=clamp((x - edge0) / (edge1 - edge0), 0f, 1f);
         return t * t * (3.0f - 2.0f * t);

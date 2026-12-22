@@ -326,15 +326,12 @@ final class MetalHATKernelBuilder extends C99HATKernelBuilder<MetalHATKernelBuil
 
     @Override
     protected String shaderMathFunction(String name) {
-        if (name.equals("powr")) {
-            return "fast::powr";
-        }
-        if (!useShaderMath) {
-            return name;
-        }
         return switch (name) {
-            case "dot", "length", "normalize", "mix", "smoothstep" -> "hat_shader_" + name;
-            case "sqrt", "sin", "cos", "pow", "exp", "log", "atan", "atan2" -> "precise::" + name;
+            case "powr" -> "fast::powr";
+            case "toRawIntBits" -> "as_type<int>";
+            case "fromIntBits" -> "as_type<float>";
+            case "dot", "length", "normalize", "mix", "smoothstep" -> useShaderMath ? "hat_shader_" + name : name;
+            case "sqrt", "sin", "cos", "pow", "exp", "log", "atan", "atan2" -> useShaderMath ? "precise::" + name : name;
             default -> name;
         };
     }

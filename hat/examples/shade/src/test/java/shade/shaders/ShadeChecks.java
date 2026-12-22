@@ -32,6 +32,7 @@ import hat.backend.Backend;
 import hat.buffer.F32Array;
 import hat.buffer.Uniforms;
 import hat.types.vec2;
+import hat.types.vec3;
 import hat.types.vec4;
 import jdk.incubator.code.Reflect;
 import optkl.ifacemapper.MappableIface;
@@ -246,6 +247,42 @@ public class ShadeChecks {
         }
     }
 
+    private static void checkSeaScapeVector(String label, vec3 actual, vec3 expected) {
+        float tolerance = 0.000001f;
+        if (!(Math.abs(actual.x() - expected.x()) <= tolerance && Math.abs(actual.y() - expected.y()) <= tolerance
+                && Math.abs(actual.z() - expected.z()) <= tolerance)) {
+            throw new AssertionError(label + " expected " + expected + ", got " + actual);
+        }
+    }
+
+    private static void checkSeaScapeRays() {
+        // Golden ray and sample values from the uncached shader.
+        float frame = 1.125f;
+        float time = frame * 0.3f + 12 * 0.01f;
+        var rotation = SeaScapeShader.cameraRotation(time);
+        checkSeaScapeVector("SeaScape camera X", vec3.mul(vec3.vec3(1, 0, 0), rotation),
+                vec3.vec3(0x1.d185a2p-1f, -0x1.73139p-4f, 0x1.e42f92p-2f));
+        checkSeaScapeVector("SeaScape camera Y", vec3.mul(vec3.vec3(0, 1, 0), rotation),
+                vec3.vec3(0x1.045ec2p-2f, 0x1.d7999ep-1f, -0x1.2dec1p-2f));
+        checkSeaScapeVector("SeaScape camera Z", vec3.mul(vec3.vec3(0, 0, 1), rotation),
+                vec3.vec3(-0x1.a2a0c6p-2f, 0x1.83bdd2p-2f, 0x1.a9246p-1f));
+
+        var origin = vec3.vec3(0.0f, 3.5f, time * 5.0f);
+        float originHeight = SeaScapeShader.map(frame, origin);
+        checkSeaScapeVector("SeaScape ray hit", SeaScapeShader.traceHeightMap(frame, origin, vec3.vec3(0, -1, 0),
+                vec3.vec3(0), originHeight), vec3.vec3(0.0f, 0x1.4b499p-1f, origin.z()));
+        checkSeaScapeVector("SeaScape ray miss", SeaScapeShader.traceHeightMap(frame, origin, vec3.vec3(0, 1, 0),
+                vec3.vec3(0), originHeight), vec3.vec3(0.0f, 1003.5f, origin.z()));
+
+        var resolution = vec2.vec2(512);
+        checkSeaScapeVector("SeaScape water", SeaScapeShader.samplePixel(resolution, frame, vec2.vec2(256, 200),
+                origin, rotation, originHeight), vec3.vec3(0x1.66935ap-4f, 0x1.ba012p-3f, 0x1.663e64p-2f));
+        checkSeaScapeVector("SeaScape horizon", SeaScapeShader.samplePixel(resolution, frame, vec2.vec2(256, 440),
+                origin, rotation, originHeight), vec3.vec3(0x1.e02838p-2f, 0x1.300cb4p-1f, 0x1.62f3f8p-1f));
+        checkSeaScapeVector("SeaScape sky", SeaScapeShader.samplePixel(resolution, frame, vec2.vec2(256, 500),
+                origin, rotation, originHeight), vec3.vec3(0x1.385cfcp-1f, 0x1.a36e84p-1f, 0x1.f9b156p-1f));
+    }
+
     private static void checkSpiralPole() {
         var color = SpiralShader.createPixel(vec2.vec2(64.0f), 0.75f, vec2.vec2(0.0f), vec2.vec2(48.0f, 32.0f));
         if (color.x() != 0.0f || color.y() != 0.0f || color.z() != 0.0f || color.w() != 1.0f) {
@@ -258,6 +295,7 @@ public class ShadeChecks {
         checkSeaScapeHash();
         checkSeaScapeTrig();
         checkSeaScapePower();
+        checkSeaScapeRays();
         checkSpiralPole();
         List<String> failures = new ArrayList<>();
         var main = new Fixture(Main.class, JuliaShader::mainImage, Main::update, false);

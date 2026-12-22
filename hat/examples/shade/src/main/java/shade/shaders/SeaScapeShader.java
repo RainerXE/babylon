@@ -421,34 +421,12 @@ public class SeaScapeShader  {
         if (base < 0x1.0p-56f) {
             return 0.0f;
         }
-        // Normalize to [sqrt(1/2), sqrt(2)] using exact powers of two.
-        int baseExponent = 0;
-        if (base < 0x1.0p-4f) {
-            if (base < 0x1.0p-32f) {
-                base *= 0x1.0p32f;
-                baseExponent -= 32;
-            }
-            if (base < 0x1.0p-16f) {
-                base *= 0x1.0p16f;
-                baseExponent -= 16;
-            }
-            if (base < 0x1.0p-8f) {
-                base *= 0x1.0p8f;
-                baseExponent -= 8;
-            }
-            if (base < 0x1.0p-4f) {
-                base *= 0x1.0p4f;
-                baseExponent -= 4;
-            }
-        }
-        if (base < 0x1.0p-2f) {
-            base *= 0x1.0p2f;
-            baseExponent -= 2;
-        }
-        if (base < 0.5f) {
-            base *= 2.0f;
-            baseExponent -= 1;
-        }
+        // The cutoff leaves a positive normal float. Set its biased exponent
+        // to 126 to put the mantissa in [1/2, 1) without changing its bits.
+        int bits = F32.toRawIntBits(base);
+        int baseExponent = (bits >> 23) - 126;
+        base = F32.fromIntBits((bits & 0x007f_ffff) | 0x3f00_0000);
+        // Keep the polynomial's argument in [sqrt(1/2), sqrt(2)].
         if (base < 0.70710677f) {
             base *= 2.0f;
             baseExponent -= 1;
@@ -471,16 +449,8 @@ public class SeaScapeShader  {
             // Such small powers contribute no representable change to the wave height.
             return 0.0f;
         }
-        if (scale >= 8) {
-            result *= (scale & 64) != 0 ? 0x1.0p-64f : 1.0f;
-            result *= (scale & 32) != 0 ? 0x1.0p-32f : 1.0f;
-            result *= (scale & 16) != 0 ? 0x1.0p-16f : 1.0f;
-            result *= (scale & 8) != 0 ? 0x1.0p-8f : 1.0f;
-        }
-        result *= (scale & 4) != 0 ? 0x1.0p-4f : 1.0f;
-        result *= (scale & 2) != 0 ? 0x1.0p-2f : 1.0f;
-        result *= (scale & 1) != 0 ? 0x1.0p-1f : 1.0f;
-        return result;
+        // A zero fraction and biased exponent 127 - scale encode 2^-scale.
+        return result * F32.fromIntBits((127 - scale) << 23);
     }
 
 
@@ -563,7 +533,13 @@ public class SeaScapeShader  {
 
 
 
-    @Reflect public static  vec3 heightMapTracingVec3( float ftime, vec3 ori, vec3 dir, vec3 p) {
+    @Reflect
+    public static vec3 heightMapTracingVec3(float ftime, vec3 ori, vec3 dir, vec3 p) {
+        return traceHeightMap(ftime, ori, dir, p, map(ftime, ori));
+    }
+
+    @Reflect
+    static vec3 traceHeightMap(float ftime, vec3 ori, vec3 dir, vec3 p, float originHeight) {
         float tm = 0.0f;
         float tx = 1000.0f;
         float hx = map(ftime,add(ori, mul(dir, tx)));
@@ -571,7 +547,7 @@ public class SeaScapeShader  {
             p = add(ori, mul(dir, tx));
             return p;
         }
-        float hm = map(ftime, ori);
+        float hm = originHeight;
         int brk=0;
         for (int i = 0; brk != 1 && i < NUM_STEPS; i++) {
             float tmid = mix(tm, tx, hm / (hm - hx));
@@ -590,24 +566,36 @@ public class SeaScapeShader  {
     }
 
 
-    @Reflect public static vec3 getPixel( vec2 fres, float ftime, vec2 coord, float time) {
+    @Reflect
+    static mat3 cameraRotation(float time) {
+        vec3 angles = vec3(stableSinCos(time * 3.0f).x() * 0.1f,
+                stableSinCos(time).x() * 0.2f + 0.3f, time);
+        return fromEuler(angles);
+    }
+
+    @Reflect
+    public static vec3 getPixel(vec2 fres, float ftime, vec2 coord, float time) {
+        vec3 origin = vec3(0.0f, 3.5f, time * 5.0f);
+        return samplePixel(fres, ftime, coord, origin, cameraRotation(time), map(ftime, origin));
+    }
+
+    @Reflect
+    static vec3 samplePixel(vec2 fres, float ftime, vec2 coord, vec3 origin, mat3 rotation, float originHeight) {
 
         vec2 uv = div(coord, fres);
         uv = sub(mul(uv, 2.0f), 1.0f);
         uv = mul(uv, fres.x() / fres.y());
 
-        // ray
-        vec3 ang = vec3(stableSinCos(time * 3.0f).x() * 0.1f,
-                stableSinCos(time).x() * 0.2f + 0.3f, time);
-        vec3 ori = vec3(0.0f, 3.5f, time * 5.0f);
         vec3 dir = normalize(vec3(uv.x(), uv.y(), -2.0f));
         dir = add(dir, vec3(0f, 0f, length(uv) * 0.14f));
-        dir = mul(normalize(dir), fromEuler(ang));
+        dir = mul(normalize(dir), rotation);
+        if (dir.y() >= 0.0f) {
+            // These rays have zero water weight in the final blend.
+            return getSkyColor(dir);
+        }
 
-        // tracing
-        vec3 p = vec3(0f);
-        p  = heightMapTracingVec3( ftime, ori, dir, p);
-        vec3 dist = sub(p, ori);
+        vec3 p = traceHeightMap(ftime, origin, dir, vec3(0.0f), originHeight);
+        vec3 dist = sub(p, origin);
         float EPSILON_NRM = 0.1f / fres.x();
         vec3 n = getNormal(ftime, p, dot(dist, dist) * EPSILON_NRM);
         vec3 light = normalize(vec3(0.0f, 1.0f, 0.8f));
@@ -621,13 +609,17 @@ public class SeaScapeShader  {
 
 
     @Reflect public static vec4 createPixel(vec2 fres, float ftime, vec2 fmouse, vec2 fragCoord){
-        final float time = ftime *.3f + fmouse.x()*.01f;//SEA_TIME = 1f + ftime * SEA_SPEED;
+        float time = ftime * 0.3f + fmouse.x() * 0.01f;
+        // All nine rays share the camera and the height at their common origin.
+        vec3 origin = vec3(0.0f, 3.5f, time * 5.0f);
+        mat3 rotation = cameraRotation(time);
+        float originHeight = map(ftime, origin);
 
         vec3 color = vec3(0f);
         for (int i = -1; i <= 1; i++) {
             for (int j = -1; j <= 1; j++) {
                 vec2 uv = add(fragCoord, div(vec2(i, j), 3.0f));
-                var pix = getPixel( fres, ftime,uv, time);
+                var pix = samplePixel(fres, ftime, uv, origin, rotation, originHeight);
                 color = add(color, pix);
             }
         }
