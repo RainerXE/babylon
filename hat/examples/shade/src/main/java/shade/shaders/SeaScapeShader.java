@@ -454,46 +454,42 @@ public class SeaScapeShader  {
     }
 
 
-    @Reflect public static  float map(float ftime,vec3 p) {
-        final mat2 octave_m = mat2(1.6f, 1.2f, -1.2f, 1.6f);
-        float freq = SEA_FREQ;
-        float amp = SEA_HEIGHT;
-        float choppy = SEA_CHOPPY;
-        vec2 uv = vec2(p.x() * 0.75f, p.z());
-
-        float d;
-        float h = 0.0f;
-        for (int i = 0; i < ITER_GEOMETRY; i++) {
-            d = sea_octave(mul(add(uv, SEA_TIME(ftime)), freq), choppy);
-            d += sea_octave(mul(sub(uv, SEA_TIME(ftime)), freq), choppy);
-            h += d * amp;
-            uv = vec2.mul(uv, octave_m);
-            freq *= 1.9f;
-            amp *= 0.22f;
-            choppy = mix(choppy, 1.0f, 0.2f);
-        }
-        return p.y() - h;
+    @Reflect
+    public static float map(float ftime, vec3 p) {
+        return p.y() - waveHeight(SEA_TIME(ftime), p, 0.0f, 0, ITER_GEOMETRY);
     }
 
-    @Reflect public static  float map_detailed(float ftime, vec3 p) {
-        final mat2 octave_m = mat2(1.6f, 1.2f, -1.2f, 1.6f);
-        float freq = SEA_FREQ;
-        float amp = SEA_HEIGHT;
-        float choppy = SEA_CHOPPY;
-        vec2 uv = vec2(p.x() * 0.75f, p.z());
+    @Reflect
+    public static float map_detailed(float ftime, vec3 p) {
+        return p.y() - waveHeight(SEA_TIME(ftime), p, 0.0f, 0, ITER_FRAGMENT);
+    }
 
-        float d;
-        float h = 0.0f;
-        for (int i = 0; i < ITER_FRAGMENT; i++) {
-            d = sea_octave(mul(add(uv, SEA_TIME(ftime)), freq), choppy);
-            d += sea_octave(mul(sub(uv, SEA_TIME(ftime)), freq), choppy);
-            h += d * amp;
-            uv = mul(uv, octave_m);
-            freq *= 1.9f;
-            amp *= 0.22f;
+    @Reflect
+    static float waveHeight(float waveTime, vec3 point, float height, int firstOctave, int endOctave) {
+        mat2 octaveTransform = mat2(1.6f, 1.2f, -1.2f, 1.6f);
+        float frequency = SEA_FREQ;
+        float amplitude = SEA_HEIGHT;
+        float choppy = SEA_CHOPPY;
+        vec2 uv = vec2(point.x() * 0.75f, point.z());
+
+        // The carried height already includes the skipped octaves. Advance
+        // their parameters in the original order to preserve FP32 rounding.
+        for (int i = 0; i < firstOctave; i++) {
+            uv = mul(uv, octaveTransform);
+            frequency *= 1.9f;
+            amplitude *= 0.22f;
             choppy = mix(choppy, 1.0f, 0.2f);
         }
-        return p.y() - h;
+        for (int i = firstOctave; i < endOctave; i++) {
+            float wave = sea_octave(mul(add(uv, waveTime), frequency), choppy);
+            wave += sea_octave(mul(sub(uv, waveTime), frequency), choppy);
+            height += wave * amplitude;
+            uv = mul(uv, octaveTransform);
+            frequency *= 1.9f;
+            amplitude *= 0.22f;
+            choppy = mix(choppy, 1.0f, 0.2f);
+        }
+        return height;
     }
 
     @Reflect public static vec3 getSeaColor(vec3 p, vec3 n, vec3 l, vec3 eye, vec3 dist) {
@@ -518,41 +514,45 @@ public class SeaScapeShader  {
     }
 
 
-    @Reflect public static    vec3 getNormal(float ftime, vec3 p, float eps) {
-        float ny = map_detailed(ftime, p);
-
-        vec3 n = vec3(
-                map_detailed(ftime, vec3(p.x() + eps, p.y(), p.z())) - ny,
-                eps,
-                map_detailed(ftime, vec3(p.x(), p.y(), p.z() + eps)) - ny
-        );
-        return normalize(n);
+    @Reflect
+    public static vec3 getNormal(float ftime, vec3 p, float eps) {
+        return normalFromCenter(SEA_TIME(ftime), p, eps, map_detailed(ftime, p));
     }
 
-
-
-
-
+    @Reflect
+    static vec3 normalFromCenter(float waveTime, vec3 point, float epsilon, float centerResidual) {
+        vec3 offsetX = vec3(point.x() + epsilon, point.y(), point.z());
+        vec3 offsetZ = vec3(point.x(), point.y(), point.z() + epsilon);
+        float xResidual = point.y() - waveHeight(waveTime, offsetX, 0.0f, 0, ITER_FRAGMENT);
+        float zResidual = point.y() - waveHeight(waveTime, offsetZ, 0.0f, 0, ITER_FRAGMENT);
+        return normalize(vec3(xResidual - centerResidual, epsilon, zResidual - centerResidual));
+    }
     @Reflect
     public static vec3 heightMapTracingVec3(float ftime, vec3 ori, vec3 dir, vec3 p) {
-        return traceHeightMap(ftime, ori, dir, p, map(ftime, ori));
+        vec4 surface = traceSurface(SEA_TIME(ftime), ori, dir, map(ftime, ori));
+        return vec3(surface.x(), surface.y(), surface.z());
     }
 
     @Reflect
-    static vec3 traceHeightMap(float ftime, vec3 ori, vec3 dir, vec3 p, float originHeight) {
+    static vec4 traceSurface(float waveTime, vec3 origin, vec3 direction, float originResidual) {
+        // Return the ray point in xyz and its coarse wave height in w.
         float tm = 0.0f;
         float tx = 1000.0f;
-        float hx = map(ftime,add(ori, mul(dir, tx)));
+        vec3 p = add(origin, mul(direction, tx));
+        float height = waveHeight(waveTime, p, 0.0f, 0, ITER_GEOMETRY);
+        float hx = p.y() - height;
         if (hx > 0.0f) {
-            p = add(ori, mul(dir, tx));
-            return p;
+            return vec4.vec4(p, height);
         }
-        float hm = originHeight;
-        int brk=0;
-        for (int i = 0; brk != 1 && i < NUM_STEPS; i++) {
+        float hm = originResidual;
+        for (int i = 0; i < NUM_STEPS; i++) {
             float tmid = mix(tm, tx, hm / (hm - hx));
-            p = add(ori, mul(dir, tmid));
-            float hmid = map(ftime, p);
+            p = add(origin, mul(direction, tmid));
+            height = waveHeight(waveTime, p, 0.0f, 0, ITER_GEOMETRY);
+            float hmid = p.y() - height;
+            if (abs(hmid) < EPSILON) {
+                return vec4.vec4(p, height);
+            }
             if (hmid < 0.0f) {
                 tx = tmid;
                 hx = hmid;
@@ -560,9 +560,8 @@ public class SeaScapeShader  {
                 tm = tmid;
                 hm = hmid;
             }
-            if (abs(hmid) < EPSILON) brk=1;
         }
-        return  p;
+        return vec4.vec4(p, height);
     }
 
 
@@ -580,7 +579,7 @@ public class SeaScapeShader  {
     }
 
     @Reflect
-    static vec3 samplePixel(vec2 fres, float ftime, vec2 coord, vec3 origin, mat3 rotation, float originHeight) {
+    static vec3 samplePixel(vec2 fres, float ftime, vec2 coord, vec3 origin, mat3 rotation, float originResidual) {
 
         vec2 uv = div(coord, fres);
         uv = sub(mul(uv, 2.0f), 1.0f);
@@ -594,10 +593,14 @@ public class SeaScapeShader  {
             return getSkyColor(dir);
         }
 
-        vec3 p = traceHeightMap(ftime, origin, dir, vec3(0.0f), originHeight);
+        float waveTime = SEA_TIME(ftime);
+        vec4 surface = traceSurface(waveTime, origin, dir, originResidual);
+        vec3 p = vec3(surface.x(), surface.y(), surface.z());
+        // Finish the center height from the exact sum left by the ray trace.
+        float center = waveHeight(waveTime, p, surface.w(), ITER_GEOMETRY, ITER_FRAGMENT);
         vec3 dist = sub(p, origin);
-        float EPSILON_NRM = 0.1f / fres.x();
-        vec3 n = getNormal(ftime, p, dot(dist, dist) * EPSILON_NRM);
+        float epsilon = dot(dist, dist) * (0.1f / fres.x());
+        vec3 n = normalFromCenter(waveTime, p, epsilon, p.y() - center);
         vec3 light = normalize(vec3(0.0f, 1.0f, 0.8f));
 
         // color
@@ -610,16 +613,16 @@ public class SeaScapeShader  {
 
     @Reflect public static vec4 createPixel(vec2 fres, float ftime, vec2 fmouse, vec2 fragCoord){
         float time = ftime * 0.3f + fmouse.x() * 0.01f;
-        // All nine rays share the camera and the height at their common origin.
+        // All nine rays share the camera and the surface residual at their origin.
         vec3 origin = vec3(0.0f, 3.5f, time * 5.0f);
         mat3 rotation = cameraRotation(time);
-        float originHeight = map(ftime, origin);
+        float originResidual = map(ftime, origin);
 
         vec3 color = vec3(0f);
         for (int i = -1; i <= 1; i++) {
             for (int j = -1; j <= 1; j++) {
                 vec2 uv = add(fragCoord, div(vec2(i, j), 3.0f));
-                var pix = samplePixel(fres, ftime, uv, origin, rotation, originHeight);
+                var pix = samplePixel(fres, ftime, uv, origin, rotation, originResidual);
                 color = add(color, pix);
             }
         }

@@ -268,19 +268,60 @@ public class ShadeChecks {
                 vec3.vec3(-0x1.a2a0c6p-2f, 0x1.83bdd2p-2f, 0x1.a9246p-1f));
 
         var origin = vec3.vec3(0.0f, 3.5f, time * 5.0f);
-        float originHeight = SeaScapeShader.map(frame, origin);
-        checkSeaScapeVector("SeaScape ray hit", SeaScapeShader.traceHeightMap(frame, origin, vec3.vec3(0, -1, 0),
-                vec3.vec3(0), originHeight), vec3.vec3(0.0f, 0x1.4b499p-1f, origin.z()));
-        checkSeaScapeVector("SeaScape ray miss", SeaScapeShader.traceHeightMap(frame, origin, vec3.vec3(0, 1, 0),
-                vec3.vec3(0), originHeight), vec3.vec3(0.0f, 1003.5f, origin.z()));
+        float originResidual = SeaScapeShader.map(frame, origin);
+        checkSeaScapeVector("SeaScape ray hit", SeaScapeShader.heightMapTracingVec3(frame, origin, vec3.vec3(0, -1, 0),
+                vec3.vec3(0)), vec3.vec3(0.0f, 0x1.4b499p-1f, origin.z()));
+        checkSeaScapeVector("SeaScape ray miss", SeaScapeShader.heightMapTracingVec3(frame, origin, vec3.vec3(0, 1, 0),
+                vec3.vec3(0)), vec3.vec3(0.0f, 1003.5f, origin.z()));
 
         var resolution = vec2.vec2(512);
         checkSeaScapeVector("SeaScape water", SeaScapeShader.samplePixel(resolution, frame, vec2.vec2(256, 200),
-                origin, rotation, originHeight), vec3.vec3(0x1.66935ap-4f, 0x1.ba012p-3f, 0x1.663e64p-2f));
+                origin, rotation, originResidual), vec3.vec3(0x1.66935ap-4f, 0x1.ba012p-3f, 0x1.663e64p-2f));
         checkSeaScapeVector("SeaScape horizon", SeaScapeShader.samplePixel(resolution, frame, vec2.vec2(256, 440),
-                origin, rotation, originHeight), vec3.vec3(0x1.e02838p-2f, 0x1.300cb4p-1f, 0x1.62f3f8p-1f));
+                origin, rotation, originResidual), vec3.vec3(0x1.e02838p-2f, 0x1.300cb4p-1f, 0x1.62f3f8p-1f));
         checkSeaScapeVector("SeaScape sky", SeaScapeShader.samplePixel(resolution, frame, vec2.vec2(256, 500),
-                origin, rotation, originHeight), vec3.vec3(0x1.385cfcp-1f, 0x1.a36e84p-1f, 0x1.f9b156p-1f));
+                origin, rotation, originResidual), vec3.vec3(0x1.385cfcp-1f, 0x1.a36e84p-1f, 0x1.f9b156p-1f));
+    }
+
+    private static void checkSeaScapeWaveCase(float frame, vec3 point, float epsilon, float coarseResidual,
+                                            float detailedResidual, vec3 normal) {
+        float waveTime = SeaScapeShader.SEA_TIME(frame);
+        float coarse = SeaScapeShader.waveHeight(waveTime, point, 0.0f, 0, SeaScapeShader.ITER_GEOMETRY);
+        float full = SeaScapeShader.waveHeight(waveTime, point, 0.0f, 0, SeaScapeShader.ITER_FRAGMENT);
+        float resumed = SeaScapeShader.waveHeight(waveTime, point, coarse, SeaScapeShader.ITER_GEOMETRY,
+                SeaScapeShader.ITER_FRAGMENT);
+        if (point.y() - coarse != coarseResidual || point.y() - full != detailedResidual
+                || Float.floatToRawIntBits(resumed) != Float.floatToRawIntBits(full)) {
+            throw new AssertionError("SeaScape carried wave height differs at time " + frame + " and point " + point);
+        }
+        checkSeaScapeVector("SeaScape normal at time " + frame,
+                SeaScapeShader.normalFromCenter(waveTime, point, epsilon, point.y() - resumed), normal);
+    }
+
+    private static void checkSeaScapeWaveReuse() {
+        // Residuals and normals from the previous independent height maps.
+        checkSeaScapeWaveCase(1.125f, vec3.vec3(0.75f, 0.6f, -3.2f), 0.015625f, 0x1.9408p-7f, 0x1.0f11p-8f,
+                vec3.vec3(-0x1.0ee388p-4f, 0x1.ee4a96p-1f, 0x1.02407p-2f));
+        checkSeaScapeWaveCase(7.0f, vec3.vec3(-121.3f, 0.3f, 66.75f), 0.25f, -0x1.a4d0fp-2f, -0x1.ad7b6p-2f,
+                vec3.vec3(-0x1.5c38b6p-4f, 0x1.f8764ep-1f, -0x1.2fc56p-3f));
+        checkSeaScapeWaveCase(5400.0f, vec3.vec3(1.25f, 0.5f, 8135.0f), 0.03125f, -0x1.b87f4p-5f, -0x1.fc646p-5f,
+                vec3.vec3(-0x1.b58dacp-3f, 0x1.e4d9acp-1f, -0x1.eb8054p-3f));
+
+        float frame = 1.125f;
+        float waveTime = SeaScapeShader.SEA_TIME(frame);
+        float time = frame * 0.3f + 12 * 0.01f;
+        var origin = vec3.vec3(0.0f, 3.5f, time * 5.0f);
+        float originResidual = SeaScapeShader.map(frame, origin);
+        for (int direction : new int[]{-1, 1}) {
+            var surface = SeaScapeShader.traceSurface(waveTime, origin, vec3.vec3(0, direction, 0), originResidual);
+            var point = vec3.vec3(surface.x(), surface.y(), surface.z());
+            float expectedY = direction < 0 ? 0x1.4b499p-1f : 1003.5f;
+            checkSeaScapeVector("SeaScape traced position", point, vec3.vec3(0.0f, expectedY, origin.z()));
+            float height = SeaScapeShader.waveHeight(waveTime, point, 0.0f, 0, SeaScapeShader.ITER_GEOMETRY);
+            if (Float.floatToRawIntBits(surface.w()) != Float.floatToRawIntBits(height)) {
+                throw new AssertionError("SeaScape trace carried an incorrect height for direction " + direction);
+            }
+        }
     }
 
     private static void checkSpiralPole() {
@@ -296,6 +337,7 @@ public class ShadeChecks {
         checkSeaScapeTrig();
         checkSeaScapePower();
         checkSeaScapeRays();
+        checkSeaScapeWaveReuse();
         checkSpiralPole();
         List<String> failures = new ArrayList<>();
         var main = new Fixture(Main.class, JuliaShader::mainImage, Main::update, false);
