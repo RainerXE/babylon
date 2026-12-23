@@ -31,6 +31,7 @@ import hat.NDRange;
 import hat.backend.Backend;
 import hat.buffer.F32Array;
 import hat.buffer.Uniforms;
+import hat.types.F32;
 import hat.types.vec2;
 import hat.types.vec3;
 import hat.types.vec4;
@@ -166,9 +167,11 @@ public class ShadeChecks {
                                            @MappableIface.RW F32Array output) {
         int i = GIX();
         // Use the same Metal floating-point mode as the SeaScape shader.
-        var trig = SeaScapeShader.stableSinCos(angles.array(i) + uniforms.iTime());
-        output.array(2 * i, trig.x());
-        output.array(2 * i + 1, trig.y());
+        float angle = angles.array(i) + uniforms.iTime();
+        var trig = SeaScapeShader.stableSinCos(angle);
+        output.array(3 * i, trig.x());
+        output.array(3 * i + 1, trig.y());
+        output.array(3 * i + 2, SeaScapeShader.waveComponent(angle));
     }
 
     @Reflect
@@ -184,14 +187,14 @@ public class ShadeChecks {
         var uniforms = Uniforms.create(accelerator);
         uniforms.iTime(0.0f);
         var input = F32Array.create(accelerator, angles.length);
-        var output = F32Array.create(accelerator, 2 * angles.length);
+        var output = F32Array.create(accelerator, 3 * angles.length);
         input.copyFrom(angles);
         accelerator.compute((@Reflect Compute) cc -> dispatchSeaScapeTrig(cc, uniforms, input, output));
         for (int i = 0; i < angles.length; i++) {
             float angle = angles[i];
             var java = SeaScapeShader.stableSinCos(angle);
-            float metalSin = output.array(2 * i);
-            float metalCos = output.array(2 * i + 1);
+            float metalSin = output.array(3 * i);
+            float metalCos = output.array(3 * i + 1);
             float sin = (float) Math.sin(angle);
             float cos = (float) Math.cos(angle);
             float tolerance = 0.000001f;
@@ -202,6 +205,13 @@ public class ShadeChecks {
             }
             if (Math.abs(angle) <= 0x1.0p20f && (java.x() != metalSin || java.y() != metalCos)) {
                 throw new AssertionError("SeaScape Java and Metal trigonometry differ at angle " + angle);
+            }
+            float javaCrest = 1.0f - Math.abs(java.x());
+            float metalCrest = 1.0f - Math.abs(metalSin);
+            float javaWave = F32.mix(javaCrest, Math.abs(java.y()), javaCrest);
+            float metalWave = F32.mix(metalCrest, Math.abs(metalCos), metalCrest);
+            if (SeaScapeShader.waveComponent(angle) != javaWave || output.array(3 * i + 2) != metalWave) {
+                throw new AssertionError("SeaScape wave component differs at angle " + angle);
             }
         }
     }
@@ -338,6 +348,16 @@ public class ShadeChecks {
     }
 
     private static void checkSeaScapeOffsetMath() {
+        vec2[] noisePoints = {vec2.vec2(-0.25f, 1.75f), vec2.vec2(4095.75f, -0.125f),
+                vec2.vec2(-121.3f, 66.75f), vec2.vec2(0x1.0p24f, -0.5f)};
+        float[] noiseValues = {0x1.c459f8p-1f, -0x1.15b792p-1f, 0x1.2a71p-1f, 0x1.e7abap-2f};
+        for (int i = 0; i < noisePoints.length; i++) {
+            var point = noisePoints[i];
+            if (SeaScapeShader.noise(point.x(), point.y()) != noiseValues[i]) {
+                throw new AssertionError("SeaScape scalar noise differs at " + point);
+            }
+        }
+
         float minMantissa = 0.70710677f;
         float maxMantissa = 2.0f * minMantissa;
         for (int i = 0; i <= 4096; i++) {
@@ -353,28 +373,37 @@ public class ShadeChecks {
         for (var uv : coordinates) {
             for (float choppy : new float[]{2.2288f, 4.0f}) {
                 float reference = SeaScapeShader.sea_octave(uv, choppy);
-                float offset = SeaScapeShader.waveOctave(uv, choppy, true);
+                float offset = SeaScapeShader.waveOctave(uv.x(), uv.y(), choppy, true);
                 if (!(Math.abs(offset - reference) <= 0.000001f)) {
                     throw new AssertionError("SeaScape offset octave differs at " + uv);
                 }
             }
         }
 
-        checkSeaScapeOffsetHeights(1.125f, vec3.vec3(0.75f, 0.6f, -3.2f), 0.015625f);
-        checkSeaScapeOffsetHeights(7.0f, vec3.vec3(-121.3f, 0.3f, 66.75f), 0.25f);
-        checkSeaScapeOffsetHeights(5400.0f, vec3.vec3(1.25f, 0.5f, 8135.0f), 0.03125f);
+        // Keep the FP32 results from the vector-based offset loop.
+        checkSeaScapeOffsetHeights(1.125f, vec3.vec3(0.75f, 0.6f, -3.2f), 0.015625f,
+                0x1.31a15ep-1f, 0x1.2efe12p-1f);
+        checkSeaScapeOffsetHeights(7.0f, vec3.vec3(-121.3f, 0.3f, 66.75f), 0.25f,
+                0x1.7b62bp-1f, 0x1.839c4p-1f);
+        checkSeaScapeOffsetHeights(5400.0f, vec3.vec3(1.25f, 0.5f, 8135.0f), 0.03125f,
+                0x1.236262p-1f, 0x1.23d452p-1f);
         checkSeaScapeVector("SeaScape normal from offset heights",
                 SeaScapeShader.normalFromHeights(0.75f, 0.5f, 0.25f, vec2.vec2(0.75f, 1.0f)),
                 vec3.vec3(-1.0f / 3.0f, 2.0f / 3.0f, -2.0f / 3.0f));
     }
 
-    private static void checkSeaScapeOffsetHeights(float frame, vec3 point, float epsilon) {
+    private static void checkSeaScapeOffsetHeights(float frame, vec3 point, float epsilon,
+                                                   float expectedX, float expectedZ) {
         float waveTime = SeaScapeShader.SEA_TIME(frame);
         var x = vec3.vec3(point.x() + epsilon, point.y(), point.z());
         var z = vec3.vec3(point.x(), point.y(), point.z() + epsilon);
         float xReference = SeaScapeShader.waveHeight(waveTime, x, 0.0f, 0, SeaScapeShader.ITER_FRAGMENT);
         float zReference = SeaScapeShader.waveHeight(waveTime, z, 0.0f, 0, SeaScapeShader.ITER_FRAGMENT);
         var heights = SeaScapeShader.offsetWaveHeights(waveTime, point, epsilon);
+        if (heights.x() != expectedX || heights.y() != expectedZ) {
+            throw new AssertionError("SeaScape offset heights changed at time " + frame + " and point " + point
+                    + ": expected (" + expectedX + ", " + expectedZ + "), got " + heights);
+        }
         if (!(Math.abs(heights.x() - xReference) <= 0.000001f
                 && Math.abs(heights.y() - zReference) <= 0.000001f)) {
             throw new AssertionError("SeaScape paired offset heights differ at time " + frame + " and point " + point);

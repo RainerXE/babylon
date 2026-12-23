@@ -55,15 +55,11 @@ import static hat.types.F32.sin;
 import static hat.types.F32.smoothstep;
 import static hat.types.mat2.mat2;
 import static hat.types.mat3.mat3;
-import static hat.types.vec2.abs;
 import static hat.types.vec2.add;
 import static hat.types.vec2.cos;
 import static hat.types.vec2.div;
 import static hat.types.vec2.dot;
-import static hat.types.vec2.floor;
-import static hat.types.vec2.fract;
 import static hat.types.vec2.length;
-import static hat.types.vec2.mix;
 import static hat.types.vec2.mul;
 import static hat.types.vec2.sin;
 import static hat.types.vec2.sub;
@@ -303,6 +299,7 @@ public class SeaScapeShader  {
 
     static final int NUM_STEPS = 32;
     static final float EPSILON = 1e-3f;
+    private static final float HASH_TRIG_LIMIT = 4096.0f;
 
     // sea
     final  static public int ITER_GEOMETRY = 3;
@@ -320,7 +317,7 @@ public class SeaScapeShader  {
     static vec2 stableSinCos(float angle) {
         // A one-ULP difference can select a different wave intersection. Share
         // the FP32 approximation while its range reduction stays accurate.
-        if (abs(angle) <= 4096.0f) {
+        if (abs(angle) <= HASH_TRIG_LIMIT) {
             return vec2(ShaderMath.hashTrig(angle, 0), ShaderMath.hashTrig(angle, 1));
         }
         if (abs(angle) <= 0x1.0p20f) {
@@ -358,27 +355,39 @@ public class SeaScapeShader  {
         );
         return m;
     }
-    @Reflect public static  float hash(vec2 p) {
+    @Reflect
+    public static float hash(vec2 p) {
+        return hash(p.x(), p.y());
+    }
+
+    @Reflect
+    static float hash(float x, float y) {
         // The lattice hash uses the low 32 bits of each product. Widen the
         // signed products to avoid overflow in generated code, then narrow
         // immediately so the device compiler can use 32-bit instructions.
-        int h = (int) ((long) (int) p.x() * 0x1f123bb5L + (long) (int) p.y() * 0x5f356495L);
+        int h = (int) ((long) (int) x * 0x1f123bb5L + (long) (int) y * 0x5f356495L);
         h = (int) ((long) (h ^ ((h >> 16) & 0xffff)) * 0x85ebca6b);
         h = (int) ((long) (h ^ ((h >> 13) & 0x7ffff)) * 0xc2b2ae35);
         h ^= (h >> 16) & 0xffff;
         return (float) ((h >> 8) & 0xffffff) * 0x1.0p-24f;
     }
 
-    @Reflect public static  float noise(vec2 p) {
-        vec2 i = floor(p);
-        vec2 f = fract(p);
-        vec2 u = mul(f, mul(f, sub(3.0f, mul(2.0f, f))));
+    @Reflect
+    public static float noise(vec2 p) {
+        return noise(p.x(), p.y());
+    }
 
-        return -1.0f + 2.0f* F32.mix(
-                                F32.mix( hash(add(i, vec2(0.0f, 0.0f))), hash(add(i, vec2(1.0f, 0.0f))), u.x()),
-                                F32.mix( hash(add(i, vec2(0.0f, 1.0f))), hash(add(i, vec2(1.0f, 1.0f))), u.x()),
-                                u.y()
-        );
+    @Reflect
+    static float noise(float x, float y) {
+        float floorX = F32.floor(x);
+        float floorY = F32.floor(y);
+        float fractionX = x - floorX;
+        float fractionY = y - floorY;
+        float weightX = fractionX * (fractionX * (3.0f - 2.0f * fractionX));
+        float weightY = fractionY * (fractionY * (3.0f - 2.0f * fractionY));
+        float bottom = mix(hash(floorX, floorY), hash(floorX + 1.0f, floorY), weightX);
+        float top = mix(hash(floorX, floorY + 1.0f), hash(floorX + 1.0f, floorY + 1.0f), weightX);
+        return -1.0f + 2.0f * mix(bottom, top, weightY);
     }
 
 
@@ -403,20 +412,31 @@ public class SeaScapeShader  {
 
     @Reflect
     public static float sea_octave(vec2 uv, float choppy) {
-        return waveOctave(uv, choppy, false);
+        return waveOctave(uv.x(), uv.y(), choppy, false);
     }
 
     @Reflect
-    static float waveOctave(vec2 uv, float choppy, boolean offset) {
-        uv = add(uv, noise(uv));
-        vec2 trigX = stableSinCos(uv.x());
-        vec2 trigY = stableSinCos(uv.y());
-        vec2 wv = sub(1.0f, abs(vec2(trigX.x(), trigY.x())));
-        vec2 swv = abs(vec2(trigX.y(), trigY.y()));
-        wv = mix(wv, swv, wv);
-        float wave = wv.x() * wv.y();
+    static float waveOctave(float x, float y, float choppy, boolean offset) {
+        float perturbation = noise(x, y);
+        float wave = waveComponent(x + perturbation) * waveComponent(y + perturbation);
         float base = 1.0f - wavePowerWithLog(wave, 0.65f, offset);
         return wavePowerWithLog(base, choppy, offset);
+    }
+
+    @Reflect
+    static float waveComponent(float angle) {
+        float sine;
+        float cosine;
+        if (abs(angle) <= HASH_TRIG_LIMIT) {
+            sine = ShaderMath.hashTrig(angle, 0);
+            cosine = ShaderMath.hashTrig(angle, 1);
+        } else {
+            vec2 trig = stableSinCos(angle);
+            sine = trig.x();
+            cosine = trig.y();
+        }
+        float crest = 1.0f - abs(sine);
+        return mix(crest, abs(cosine), crest);
     }
 
     @Reflect
@@ -570,25 +590,37 @@ public class SeaScapeShader  {
 
     @Reflect
     static vec2 offsetWaveHeights(float waveTime, vec3 point, float epsilon) {
-        mat2 octaveTransform = mat2(1.6f, 1.2f, -1.2f, 1.6f);
-        vec2 uvX = vec2((point.x() + epsilon) * 0.75f, point.z());
-        vec2 uvZ = vec2(point.x() * 0.75f, point.z() + epsilon);
+        // Keep the probe coordinates scalar to avoid temporary vectors when
+        // HotSpot cannot inline every octave call in this loop.
+        float xProbeU = (point.x() + epsilon) * 0.75f;
+        float xProbeV = point.z();
+        float zProbeU = point.x() * 0.75f;
+        float zProbeV = point.z() + epsilon;
         float heightX = 0.0f;
         float heightZ = 0.0f;
         float frequency = SEA_FREQ;
         float amplitude = SEA_HEIGHT;
         float choppy = SEA_CHOPPY;
         for (int i = 0; i < ITER_FRAGMENT; i++) {
-            float waveX = waveOctave(mul(add(uvX, waveTime), frequency), choppy, true);
-            waveX += waveOctave(mul(sub(uvX, waveTime), frequency), choppy, true);
+            float waveX = waveOctave((xProbeU + waveTime) * frequency,
+                    (xProbeV + waveTime) * frequency, choppy, true);
+            waveX += waveOctave((xProbeU - waveTime) * frequency,
+                    (xProbeV - waveTime) * frequency, choppy, true);
             heightX += waveX * amplitude;
 
-            float waveZ = waveOctave(mul(add(uvZ, waveTime), frequency), choppy, true);
-            waveZ += waveOctave(mul(sub(uvZ, waveTime), frequency), choppy, true);
+            float waveZ = waveOctave((zProbeU + waveTime) * frequency,
+                    (zProbeV + waveTime) * frequency, choppy, true);
+            waveZ += waveOctave((zProbeU - waveTime) * frequency,
+                    (zProbeV - waveTime) * frequency, choppy, true);
             heightZ += waveZ * amplitude;
 
-            uvX = mul(uvX, octaveTransform);
-            uvZ = mul(uvZ, octaveTransform);
+            // Apply the same octave transform in the same FP32 order as waveHeight.
+            float nextXProbeU = xProbeU * 1.6f + xProbeV * 1.2f;
+            xProbeV = xProbeU * -1.2f + xProbeV * 1.6f;
+            xProbeU = nextXProbeU;
+            float nextZProbeU = zProbeU * 1.6f + zProbeV * 1.2f;
+            zProbeV = zProbeU * -1.2f + zProbeV * 1.6f;
+            zProbeU = nextZProbeU;
             frequency *= 1.9f;
             amplitude *= 0.22f;
             choppy = mix(choppy, 1.0f, 0.2f);
